@@ -228,6 +228,13 @@ export component SettingsPage inherits VerticalLayout {
                     }
 
                     Text {
+                        text: "Se copiar a pasta de dados por si, feche primeiro a aplicação (ou copie os ficheiros condo.db, condo.db-wal e condo.db-shm em conjunto). «Guardar cópia de segurança» é sempre seguro.";
+                        font-size: 13px;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
                         text: "Pasta de dados: " + Backend.data-dir;
                         font-size: 13px;
                         color: Theme.muted;

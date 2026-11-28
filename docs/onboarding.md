@@ -196,6 +196,21 @@ radius.
   do **not** just regenerate the fixture: work out why the output changed first. The
   fixture line endings are pinned in `.gitattributes`; do not let your editor convert them.
 
+### 6.2a Years
+
+* **Files**: `Controller::year`/`select_year`/`refresh_year` in `controller.rs`, `Filters::year` in
+  [viewmodel/finance.rs](../crates/condo-ui/src/viewmodel/finance.rs),
+  `finance::years`, `announcements::list_in_year` and `Directory::as_of` in `condo-db`.
+* **Behaviour**: the app shows one year at a time, the current Lisbon year by default (`None` means
+  "the current year" and keeps following the calendar). Every year can be edited, so earlier
+  years can be filled in; the selector always offers the year before the earliest with data.
+* **What follows the year**: movements, month filter, tiles, quota list, announcements, the annual
+  report, and units and people (shown as they were at the year's end, through `Directory::as_of`).
+* **Debt does not follow the year**: it is the real total today, so an unpaid quota of an earlier
+  year stays in the debt (and is listed in later years) until payments cover it.
+* **Not yet allocated income** does not reduce debt: a payment counts only once it is matched to a
+  quota.
+
 ### 6.3 Backup, restore, and JSON export/import
 
 * **Files**: [condo-app/src/backup.rs](../crates/condo-app/src/backup.rs),
@@ -211,6 +226,11 @@ radius.
     everything in a single transaction. Export is one base file plus one file per year.
 * **Gotcha**: file renames behave differently on Windows; this is where CI on Windows is most
   likely to bite.
+* **Copying the file by hand**: the database runs in WAL mode, so recent changes can sit in
+  `condo.db-wal`. Copy it only with the app closed (or copy the `-wal` and `-shm` files with it);
+  "Guardar cópia de segurança" is always safe. There is deliberately no backup manager or
+  per-year backup: the owner looks after the database file, and years are all editable, so
+  restoring one year over the rest would lose later edits.
 
 ### 6.4 Authentication and sessions
 
