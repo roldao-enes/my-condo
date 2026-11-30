@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend, TxRow } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Icon, IconButton, AppButton, TextField, SelectField, Badge, Card, Modal, SearchBox, EmptyState, FormActions, InlineError, PageHeading, Checkbox, Tabs } from "components.slint";
+import { Icon, IconButton, AppButton, TextField, SelectField, Badge, Card, Modal, SearchBox, EmptyState, FormActions, InlineError, PageHeading, Checkbox, Tabs, ProgressBar } from "components.slint";
 
 // One table cell, placed by fractions of the row's width so header and rows line up.
 export component Cell inherits Text {
@@ -169,7 +169,7 @@ export component FinancesPage inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
+    if Backend.fin-view != 3: HorizontalLayout {
         spacing: 20px;
         for tile in Backend.fin-tiles: MiniStat {
             label: tile.label;
@@ -178,7 +178,7 @@ export component FinancesPage inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
+    if Backend.fin-view != 3: HorizontalLayout {
         spacing: 32px;
         height: 40px;
         padding-left: 4px;
@@ -227,17 +227,19 @@ export component FinancesPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         tabs := Tabs {
-            width: 350px;
-            labels: ["Movimentos", "Despesas", "Dívida", "Etiquetas"];
+            width: 450px;
+            labels: ["Movimentos", "Despesas", "Dívida", "Orçamento", "Etiquetas"];
             current: Backend.fin-view;
             chose(index) => {
-                search.text = "";
                 Backend.search("");
                 Backend.fin-set-view(index);
             }
         }
 
-        search := SearchBox {
+        if Backend.fin-view == 3: Rectangle {
+            horizontal-stretch: 1;
+        }
+        if Backend.fin-view != 3: search := SearchBox {
             horizontal-stretch: 1;
             placeholder: Backend.fin-search-hint;
             edited(text) => {
@@ -245,7 +247,7 @@ export component FinancesPage inherits VerticalLayout {
             }
         }
 
-        SelectField {
+        if Backend.fin-view != 3: SelectField {
             width: 170px;
             label: "Período dos movimentos";
             hide-label: true;
@@ -446,6 +448,13 @@ export component FinancesPage inherits VerticalLayout {
         SectionTitle {
             title: "Saldos por proprietário";
             count: Backend.fin-accounts.length;
+            AppButton {
+                text: "Associar pagamentos identificados";
+                icon: Icons.check;
+                clicked => {
+                    Backend.auto-allocate(-1);
+                }
+            }
         }
 
         Card {
@@ -700,7 +709,177 @@ export component FinancesPage inherits VerticalLayout {
     }
 
     // --- Tags ------------------------------------------------------------------------------
+    // --- Budget -------------------------------------------------------------------------
     if Backend.fin-view == 3: VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 16px;
+        HorizontalLayout {
+            spacing: 20px;
+            for tile in Backend.fin-budget-tiles: MiniStat {
+                label: tile.label;
+                value: tile.value;
+                caption: tile.caption;
+            }
+        }
+
+        SectionTitle {
+            title: "Despesas previstas";
+            count: Backend.fin-budget-lines.length;
+            if Backend.fin-budget-can-copy: AppButton {
+                text: "Copiar do ano anterior";
+                icon: Icons.copy;
+                clicked => {
+                    Backend.copy-budget();
+                }
+            }
+            if Backend.fin-budget-emitted != "": Text {
+                text: "Quotas emitidas em " + Backend.fin-budget-emitted;
+                font-size: 13px;
+                color: Theme.green-text;
+                vertical-alignment: center;
+            }
+            AppButton {
+                text: "Emitir quotas";
+                icon: Icons.dollar;
+                enabled: Backend.fin-budget-can-emit;
+                clicked => {
+                    Backend.open-budget-emit();
+                }
+            }
+
+            AppButton {
+                text: "Definir fundo";
+                icon: Icons.wallet;
+                clicked => {
+                    Backend.open-budget-fund();
+                }
+            }
+
+            AppButton {
+                kind: "primary";
+                text: "Nova despesa";
+                icon: Icons.plus;
+                clicked => {
+                    Backend.open-budget-line(-1);
+                }
+            }
+        }
+
+        if Backend.fin-budget-lines.length == 0: EmptyState {
+            icon: Icons.wallet;
+            title: "Sem orçamento";
+            text: Backend.fin-budget-empty;
+        }
+        if Backend.fin-budget-lines.length > 0: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                bh := HeadRow {
+                    Cell {
+                        total: bh.width;
+                        h: bh.height;
+                        head: true;
+                        from: 0.0;
+                        span: 0.34;
+                        text: "Despesa";
+                    }
+
+                    Cell {
+                        total: bh.width;
+                        h: bh.height;
+                        head: true;
+                        from: 0.34;
+                        span: 0.22;
+                        text: "Fornecedor";
+                    }
+
+                    Cell {
+                        total: bh.width;
+                        h: bh.height;
+                        head: true;
+                        right: true;
+                        from: 0.56;
+                        span: 0.14;
+                        text: "Montante anual";
+                    }
+
+                    Cell {
+                        total: bh.width;
+                        h: bh.height;
+                        head: true;
+                        from: 0.72;
+                        span: 0.14;
+                        text: "Peso";
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for line in Backend.fin-budget-lines: bl := RowLine {
+                        height: 52px;
+                        Cell {
+                            total: bl.width;
+                            h: bl.height;
+                            from: 0.0;
+                            span: 0.34;
+                            text: line.label;
+                        }
+
+                        Cell {
+                            total: bl.width;
+                            h: bl.height;
+                            from: 0.34;
+                            span: 0.22;
+                            text: line.provider != "" ? line.provider : "—";
+                            tone: Theme.muted;
+                        }
+
+                        Cell {
+                            total: bl.width;
+                            h: bl.height;
+                            right: true;
+                            from: 0.56;
+                            span: 0.14;
+                            text: line.amount;
+                        }
+
+                        Rectangle {
+                            x: bl.width * 0.72;
+                            width: bl.width * 0.12;
+                            height: bl.height;
+                            ProgressBar {
+                                y: (parent.height - self.height) / 2;
+                                value: line.share;
+                                label: "Peso na despesa total: " + line.label;
+                                value-text: Math.round(line.share * 100) + "%";
+                            }
+                        }
+
+                        IconButton {
+                            x: bl.width - 92px;
+                            y: (bl.height - self.height) / 2;
+                            icon: Icons.pencil;
+                            label: "Editar " + line.label;
+                            clicked => {
+                                Backend.open-budget-line(line.id);
+                            }
+                        }
+
+                        IconButton {
+                            x: bl.width - 52px;
+                            y: (bl.height - self.height) / 2;
+                            icon: Icons.trash;
+                            label: "Remover " + line.label;
+                            clicked => {
+                                Backend.delete-budget-line(line.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if Backend.fin-view == 4: VerticalLayout {
         vertical-stretch: 1;
         spacing: 10px;
         SectionTitle {
@@ -1080,6 +1259,14 @@ export component PaymentDialog inherits Modal {
         if Backend.form-error != "": InlineError {
             text: Backend.form-error;
         }
+        AppButton {
+            text: "Associar às quotas mais antigas";
+            icon: Icons.check;
+            clicked => {
+                Backend.auto-allocate(Backend.pay-target.id);
+            }
+        }
+
         FormActions {
             submit-text: "Associar";
             cancel-text: "Fechar";
@@ -1256,6 +1443,159 @@ export component ReportDialog inherits Modal {
         cancel-text: "Fechar";
         submit => {
             Backend.copy-report();
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}
+
+export component BudgetLineDialog inherits Modal {
+    title: Backend.budget-draft.id < 0 ? "Nova despesa prevista" : "Editar despesa prevista";
+    close => {
+        Backend.close-dialog();
+    }
+    init => {
+        provider.current-index = Backend.budget-draft.provider-index;
+        label.focus-field();
+    }
+    function submit() {
+        Backend.save-budget-line(Backend.budget-draft.id, provider.current-index, label.text, amount.text);
+    }
+
+    provider := SelectField {
+        label: "Fornecedor";
+        placeholder-first: false;
+        model: Backend.budget-provider-options;
+    }
+
+    label := TextField {
+        label: "Descrição";
+        placeholder: "Se ficar vazio, usa o nome do fornecedor";
+        optional: true;
+        text: Backend.budget-draft.label;
+        accepted => {
+            root.submit();
+        }
+    }
+
+    amount := TextField {
+        label: "Montante previsto para o ano (EUR)";
+        placeholder: "0,00";
+        text: Backend.budget-draft.amount;
+        accepted => {
+            root.submit();
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Guardar";
+        submit => {
+            root.submit();
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}
+
+export component BudgetFundDialog inherits Modal {
+    title: "Fundo monetário";
+    close => {
+        Backend.close-dialog();
+    }
+    init => {
+        amount.focus-field();
+    }
+
+    Text {
+        text: "Montante a reservar este ano para o fundo. É somado às despesas e dividido em partes iguais pelos proprietários.";
+        font-size: 13px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+
+    amount := TextField {
+        label: "Fundo do ano (EUR)";
+        placeholder: "0,00";
+        text: Backend.budget-fund-text;
+        accepted => {
+            Backend.save-budget-fund(self.text);
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Guardar";
+        submit => {
+            Backend.save-budget-fund(amount.text);
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}
+
+export component BudgetEmitDialog inherits Modal {
+    title: "Emitir quotas do orçamento";
+    close => {
+        Backend.close-dialog();
+    }
+    init => {
+        name.focus-field();
+    }
+    function submit() {
+        Backend.emit-budget(name.text, due.text, instalments.current-index);
+    }
+
+    Text {
+        text: "Cada proprietário recebe uma quota com a sua parte igual do orçamento (" + Backend.budget-emit-summary + "). Só pode emitir as quotas de um orçamento uma vez.";
+        font-size: 13px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+
+    name := TextField {
+        label: "Descrição da quota";
+        placeholder: "Ex.: Quota 2026";
+        text: "Quota " + Backend.year-text;
+        accepted => {
+            root.submit();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        due := TextField {
+            horizontal-stretch: 1;
+            label: "Primeiro vencimento";
+            placeholder: "dd/mm/aaaa";
+            text: Backend.today-text;
+            accepted => {
+                root.submit();
+            }
+        }
+
+        instalments := SelectField {
+            horizontal-stretch: 1;
+            label: "Prestações";
+            placeholder-first: false;
+            model: Backend.budget-emit-options;
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Emitir quotas";
+        submit => {
+            root.submit();
         }
         cancel => {
             Backend.close-dialog();

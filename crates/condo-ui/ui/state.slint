@@ -27,6 +27,17 @@ export struct RelationRow {
     active: bool,
     email: string,
     phone: string,
+    // An owner's quotas (only when something was charged to them for this unit).
+    has-balance: bool,
+    // "3 de 12 quotas pagas"
+    quotas: string,
+    charged: string,
+    paid: string,
+    outstanding: string,
+    // Share of what was charged that is paid, 0 to 1.
+    progress: float,
+    owing: bool,
+    overdue: bool,
 }
 
 export struct StatCard {
@@ -80,6 +91,25 @@ export struct ChargeRow {
     status: string,
     // "green" | "rose" | "neutral"
     tone: string,
+}
+
+export struct BudgetRow {
+    id: int,
+    label: string,
+    // The provider the line belongs to, or "".
+    provider: string,
+    amount: string,
+    // Share of the year's expenses, 0 to 1.
+    share: float,
+}
+
+export struct BudgetDraft {
+    // -1 while adding
+    id: int,
+    // 0 is "Sem fornecedor"
+    provider-index: int,
+    label: string,
+    amount: string,
 }
 
 export struct TagRow {
@@ -320,6 +350,30 @@ export global Backend {
     in property <[ChargeRow]> fin-charges;
     in property <[TagRow]> fin-tags;
     in property <bool> fin-can-charge;
+    // The yearly budget (tab "Orçamento").
+    in property <[StatCard]> fin-budget-tiles;
+    in property <[BudgetRow]> fin-budget-lines;
+    in property <bool> fin-budget-can-copy;
+    in property <string> fin-budget-empty;
+    in property <bool> fin-budget-can-emit;
+    // The day the quotas were issued from this budget, or "".
+    in property <string> fin-budget-emitted;
+    in property <string> budget-emit-summary;
+    in property <[string]> budget-emit-options;
+    in property <[string]> budget-provider-options;
+    in property <BudgetDraft> budget-draft;
+    in-out property <string> budget-fund-text;
+    // line id, or -1 to add
+    callback open-budget-line(int);
+    // line id (-1 to add), provider index, label, amount
+    callback save-budget-line(int, int, string, string);
+    callback delete-budget-line(int);
+    callback open-budget-fund();
+    callback save-budget-fund(string);
+    callback copy-budget();
+    callback open-budget-emit();
+    // quota name, first due date, instalments picker index
+    callback emit-budget(string, string, int);
     callback fin-set-view(int);
     callback fin-set-month(int);
     callback fin-set-category(int);
@@ -354,6 +408,8 @@ export global Backend {
     callback pay-pick-charge(int);
     // transaction id, charge index, amount, remember
     callback allocate(int, int, string, bool);
+    // movement id, or -1 for every identified payment: oldest unpaid quotas first
+    callback auto-allocate(int);
     callback unallocate(int);
     // transaction id, account index, remember
     callback identify(int, int, bool);

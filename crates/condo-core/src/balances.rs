@@ -43,8 +43,23 @@ pub struct AccountBalance {
     pub unit_id: i64,
     pub name: String,
     pub unit_label: String,
+    /// How many quotas were charged to this owner for this unit, and how many of them are paid
+    /// in full.
+    pub quotas: usize,
+    pub quotas_paid: usize,
+    /// Everything charged to this owner for this unit, whatever the year.
+    pub charged: i64,
+    /// What matched payments have settled of it.
+    pub paid: i64,
     pub outstanding: i64,
     pub overdue: i64,
+}
+
+impl AccountBalance {
+    /// How much of what was charged is settled, 0 to 1; `None` when nothing was ever charged.
+    pub fn progress(&self) -> Option<f32> {
+        (self.charged > 0).then(|| (self.paid as f32 / self.charged as f32).clamp(0.0, 1.0))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,11 +105,19 @@ pub fn finance_balances(charges: &[Charge], payments: &[Payment], today: NaiveDa
                     unit_id: charge.unit_id,
                     name: charge.name.clone(),
                     unit_label: charge.unit_label.clone(),
+                    quotas: 0,
+                    quotas_paid: 0,
+                    charged: 0,
+                    paid: 0,
                     outstanding: 0,
                     overdue: 0,
                 });
                 accounts.len() - 1
             });
+        accounts[i].quotas += 1;
+        accounts[i].quotas_paid += usize::from(balance.outstanding <= 0);
+        accounts[i].charged += charge.amount;
+        accounts[i].paid += balance.paid;
         accounts[i].outstanding += balance.outstanding;
         accounts[i].overdue += balance.overdue;
     }
@@ -160,5 +183,64 @@ mod tests {
         assert_eq!(balances.accounts.len(), 2);
         assert_eq!(balances.accounts[0].outstanding, 16_000);
         assert_eq!(balances.accounts[1].outstanding, 10_000);
+        // Charged and paid add up to what is outstanding, and the progress is the share paid.
+        assert_eq!(balances.accounts[0].charged, 20_000);
+        assert_eq!(balances.accounts[0].paid, 4_000);
+        assert_eq!(balances.accounts[0].progress(), Some(0.2));
+        // Two quotas, neither paid in full: part-paid does not count as paid.
+        assert_eq!(
+            (
+                balances.accounts[0].quotas,
+                balances.accounts[0].quotas_paid
+            ),
+            (2, 0)
+        );
+        assert_eq!(balances.accounts[1].progress(), Some(0.0));
+    }
+
+    #[test]
+    fn an_owner_never_charged_has_no_progress() {
+        let balances = finance_balances(&[], &[], d(2025, 1, 1));
+        assert!(balances.accounts.is_empty());
+        let none = AccountBalance {
+            owner_id: 1,
+            unit_id: 1,
+            name: String::new(),
+            unit_label: String::new(),
+            quotas: 0,
+            quotas_paid: 0,
+            charged: 0,
+            paid: 0,
+            outstanding: 0,
+            overdue: 0,
+        };
+        assert_eq!(none.progress(), None);
+    }
+
+    #[test]
+    fn quotas_paid_counts_only_those_settled_in_full() {
+        let charge = |id, due| Charge {
+            id,
+            owner_id: 1,
+            unit_id: 1,
+            name: "Owner".into(),
+            unit_label: "1A".into(),
+            description: "Quota".into(),
+            due_date: due,
+            amount: 10_000,
+        };
+        let charges: Vec<_> = (1..=4).map(|i| charge(i, d(2025, i as u32, 28))).collect();
+        let pay = |id, charge_id, amount| Payment {
+            id,
+            transaction_id: 1,
+            charge_id,
+            amount,
+        };
+        // One lump payment: two quotas in full and a third by half.
+        let payments = [pay(1, 1, 10_000), pay(2, 2, 10_000), pay(3, 3, 5_000)];
+        let account = &finance_balances(&charges, &payments, d(2025, 6, 1)).accounts[0];
+        assert_eq!((account.quotas, account.quotas_paid), (4, 2));
+        assert_eq!(account.paid, 25_000);
+        assert_eq!(account.progress(), Some(0.625));
     }
 }

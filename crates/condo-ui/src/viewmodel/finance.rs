@@ -5,9 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::{Datelike, NaiveDate};
 use condo_core::balances::{finance_balances, Balances};
+use condo_core::budget::plan;
 use condo_core::locale::{date, money};
 use condo_core::report::ExpenseCategory;
 use condo_core::tags::MatchType;
+use condo_db::budget::Budget;
 use condo_db::finance::{FinanceData, TransactionView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,11 +17,18 @@ pub enum View {
     Transactions,
     Expenses,
     Debt,
+    Budget,
     Tags,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Transactions, View::Expenses, View::Debt, View::Tags];
+    pub const ALL: [View; 5] = [
+        View::Transactions,
+        View::Expenses,
+        View::Debt,
+        View::Budget,
+        View::Tags,
+    ];
 
     pub fn from_index(index: i32) -> Self {
         Self::ALL
@@ -32,6 +41,7 @@ impl View {
         match self {
             Self::Tags => "Pesquisar nome ou etiqueta...",
             Self::Debt => "Pesquisar proprietário ou quota...",
+            Self::Budget => "",
             _ => "Pesquisar movimento...",
         }
     }
@@ -457,6 +467,113 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
     }
 }
 
+// --- The yearly budget ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetRow {
+    pub id: i64,
+    pub label: String,
+    /// The provider the line belongs to, or empty.
+    pub provider: String,
+    pub amount: String,
+    /// Share of the year's expenses, 0 to 1.
+    pub share: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetPage {
+    pub tiles: Vec<Tile>,
+    pub fund: String,
+    pub lines: Vec<BudgetRow>,
+    /// Nothing planned yet, but the previous year can be taken as a starting point.
+    pub can_copy: bool,
+    /// The quotas can be issued now: not yet, and there is something to charge to someone.
+    pub can_emit: bool,
+    /// The day the quotas were issued, or empty.
+    pub emitted: String,
+    /// What issuing them does, for the confirmation: "2 proprietários × 1050,00 €".
+    pub emit_summary: String,
+    pub empty_text: String,
+}
+
+/// What the owners have to raise in `budget.year`, split equally between `owners`.
+/// `previous_planned` tells whether the year before has a budget to copy.
+pub fn budget_page(budget: &Budget, owners: i64, previous_planned: bool) -> BudgetPage {
+    let plan = plan(budget.expenses(), budget.fund, owners);
+    let share = |cents: i64| {
+        if plan.expenses > 0 {
+            cents as f32 / plan.expenses as f32
+        } else {
+            0.0
+        }
+    };
+    let count = budget.lines.len();
+    let tiles = vec![
+        Tile {
+            label: "Despesas previstas".into(),
+            value: money(plan.expenses),
+            caption: match count {
+                0 => "Sem despesas planeadas".to_owned(),
+                1 => "1 despesa".to_owned(),
+                n => format!("{n} despesas"),
+            },
+        },
+        Tile {
+            label: "Fundo".into(),
+            value: money(plan.fund),
+            caption: "Reforço do fundo monetário".into(),
+        },
+        Tile {
+            label: "Total a cobrir".into(),
+            value: money(plan.total),
+            caption: "Despesas e fundo".into(),
+        },
+        Tile {
+            label: "Por proprietário".into(),
+            value: if owners > 0 {
+                money(plan.per_owner)
+            } else {
+                "—".to_owned()
+            },
+            caption: match owners {
+                0 => "Sem proprietários registados".to_owned(),
+                1 => format!("{} por mês · 1 proprietário", money(plan.per_month)),
+                n => format!("{} por mês · {n} proprietários", money(plan.per_month)),
+            },
+        },
+    ];
+    BudgetPage {
+        tiles,
+        fund: money(plan.fund),
+        lines: budget
+            .lines
+            .iter()
+            .map(|l| BudgetRow {
+                id: l.id,
+                label: l.label.clone(),
+                provider: l.provider_name.clone().unwrap_or_default(),
+                amount: money(l.amount),
+                share: share(l.amount),
+            })
+            .collect(),
+        can_copy: budget.lines.is_empty() && previous_planned,
+        can_emit: budget.emitted_at.is_none() && owners > 0 && plan.total > 0,
+        emitted: budget
+            .emitted_at
+            .as_deref()
+            .and_then(|at| NaiveDate::parse_from_str(at.get(..10)?, "%Y-%m-%d").ok())
+            .map(date)
+            .unwrap_or_default(),
+        emit_summary: format!("{owners} proprietários × {}", money(plan.per_owner)),
+        empty_text: if previous_planned {
+            "Ainda não há despesas planeadas para este ano. Pode partir das do ano anterior."
+        } else {
+            "Ainda não há despesas planeadas para este ano. Adicione as despesas previstas de cada fornecedor."
+        }
+        .to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +912,68 @@ mod tests {
         assert_eq!(p.tiles[0].value, "—");
         assert!(!p.can_charge);
         assert_eq!(p.last_statement, "Sem extratos importados");
+    }
+
+    #[test]
+    fn the_budget_is_split_equally_between_the_owners() {
+        use condo_db::budget::{Budget, Line};
+        let line = |id, label: &str, amount| Line {
+            id,
+            provider_id: None,
+            provider_name: (id == 1).then(|| "Limpezas Brilhante".to_owned()),
+            label: label.into(),
+            amount,
+        };
+        let budget = Budget {
+            year: 2026,
+            fund: 300_000,
+            lines: vec![line(1, "Limpeza", 600_000), line(2, "Elevador", 300_000)],
+            emitted_at: None,
+        };
+        let page = budget_page(&budget, 12, false);
+        assert_eq!(page.tiles[0].value, money(900_000));
+        assert_eq!(page.tiles[0].caption, "2 despesas");
+        assert_eq!(page.tiles[2].value, money(1_200_000));
+        assert_eq!(page.tiles[3].value, money(100_000));
+        assert_eq!(
+            page.tiles[3].caption,
+            format!("{} por mês · 12 proprietários", money(8_334))
+        );
+        assert_eq!(page.lines[0].provider, "Limpezas Brilhante");
+        assert!((page.lines[0].share - 2.0 / 3.0).abs() < 1e-6);
+        assert!(!page.can_copy);
+        assert!(page.can_emit);
+        assert_eq!(
+            page.emit_summary,
+            format!("12 proprietários × {}", money(100_000))
+        );
+
+        // Once issued it cannot be again, and the day is shown.
+        let issued = Budget {
+            emitted_at: Some("2026-03-04T10:00:00.000Z".into()),
+            ..budget
+        };
+        let page = budget_page(&issued, 12, false);
+        assert!(!page.can_emit);
+        assert_eq!(page.emitted, "04/03/2026");
+    }
+
+    #[test]
+    fn an_empty_budget_offers_the_previous_year_and_without_owners_shows_no_share() {
+        let empty = Budget {
+            year: 2026,
+            fund: 0,
+            lines: vec![],
+            emitted_at: None,
+        };
+        let page = budget_page(&empty, 0, true);
+        assert!(page.can_copy);
+        assert_eq!(page.lines.len(), 0);
+        assert_eq!(page.tiles[3].value, "—");
+        assert_eq!(page.tiles[3].caption, "Sem proprietários registados");
+        assert!(!budget_page(&empty, 3, false).can_copy);
+        // Nothing to charge, or nobody to charge it to.
+        assert!(!budget_page(&empty, 3, false).can_emit);
+        assert!(!page.can_emit);
     }
 }

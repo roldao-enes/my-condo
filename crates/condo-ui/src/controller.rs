@@ -14,6 +14,7 @@ use condo_app::portable::{self, ImportPlan, PortableError};
 use condo_app::session::{Login, LoginError, Session};
 use condo_app::updates::{SignedCheck, UpdateCheck};
 use condo_audit::{AuditActor, AuditFailure};
+use condo_core::balances::finance_balances;
 use condo_core::locale::{date, initials, lisbon_date, parse_input_date};
 use condo_core::occupancy::UnitRole;
 use condo_db::demo;
@@ -63,6 +64,8 @@ pub struct Controller {
     finance: Option<FinanceData>,
     /// (owner, unit) behind picker rows 1.. (row 0 is the prompt).
     accounts: Vec<(i64, i64)>,
+    /// Provider ids behind the rows of the budget line dialog (row 0 is "no provider").
+    budget_providers: Vec<Option<i64>>,
     month_keys: Vec<String>,
     pay: Option<finance::PayState>,
     /// Set by actions that leave their dialog open after succeeding.
@@ -119,6 +122,13 @@ fn unit_row(u: &UnitView) -> UnitRow {
 }
 
 fn relation_row(r: &RelationView) -> RelationRow {
+    let balance = |pick: fn(&viewmodel::BalanceView) -> &String| -> SharedString {
+        r.balance
+            .as_ref()
+            .map(|b| pick(b).as_str())
+            .unwrap_or_default()
+            .into()
+    };
     RelationRow {
         id: r.id as i32,
         person_id: r.person_id as i32,
@@ -132,6 +142,14 @@ fn relation_row(r: &RelationView) -> RelationRow {
         active: r.active,
         email: r.email.clone().into(),
         phone: r.phone.clone().into(),
+        has_balance: r.balance.is_some(),
+        quotas: balance(|b| &b.quotas),
+        charged: balance(|b| &b.charged),
+        paid: balance(|b| &b.paid),
+        outstanding: balance(|b| &b.outstanding),
+        progress: r.balance.as_ref().map_or(0.0, |b| b.progress),
+        owing: r.balance.as_ref().is_some_and(|b| b.owing),
+        overdue: r.balance.as_ref().is_some_and(|b| b.overdue),
     }
 }
 
@@ -178,6 +196,7 @@ impl Controller {
             fin: Default::default(),
             finance: None,
             accounts: vec![],
+            budget_providers: vec![],
             month_keys: vec![],
             pay: None,
             keep_dialog: false,
@@ -598,7 +617,11 @@ impl Controller {
         } else {
             UnitRole::Owner
         };
-        let people = viewmodel::people_page(dir, &self.query, self.history, tab_role);
+        // Quotas are the real, cumulative debt, so they do not depend on the year shown.
+        let accounts = condo_db::finance::ledger(&self.conn)
+            .map(|(charges, payments)| finance_balances(&charges, &payments, self.today()).accounts)
+            .unwrap_or_default();
+        let people = viewmodel::people_page(dir, &accounts, &self.query, self.history, tab_role);
         backend.set_owners_count(people.owners_count as i32);
         backend.set_residents_count(people.residents_count as i32);
         backend.set_relationships(model(people.rows.iter().map(relation_row).collect()));
@@ -960,6 +983,14 @@ impl Controller {
             active: true,
             email: person.email.clone().unwrap_or_default().into(),
             phone: person.phone.clone().unwrap_or_default().into(),
+            has_balance: false,
+            quotas: "".into(),
+            charged: "".into(),
+            paid: "".into(),
+            outstanding: "".into(),
+            progress: 0.0,
+            owing: false,
+            overdue: false,
         };
         ui.global::<Backend>().set_edit_target(row);
         self.open_dialog(ui, "edit-person");
