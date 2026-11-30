@@ -1,4 +1,4 @@
-//! Finding out that a newer version exists. Notify only: nothing is downloaded or installed.
+//! Finding out that a newer version exists. Downloading and installing it is `install`.
 //!
 //! The release pipeline publishes `latest.json` and `latest.json.sig` (see `docs/updates.md`).
 //! [`check`] fetches both, accepts the manifest only if its signature verifies against a public

@@ -1,7 +1,9 @@
 //! "A new version is available": the check in the background, the banner and its settings.
 //!
-//! Notify only. The check is a signed manifest fetched at most once a day (see
-//! `condo_app::updates`); nothing is downloaded or installed, the banner opens the release page.
+//! The check is a signed manifest fetched at most once a day (see `condo_app::updates`). When it
+//! finds a newer version with a file for this system, that file is downloaded, verified and
+//! installed in the background, best effort (see `condo_app::install`); the new version runs
+//! after a restart. If that fails, the banner still opens the release page.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -9,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
+use condo_app::install::{InstallError, Installed, UpdateInstaller};
 use condo_app::updates::{self, CheckError, UpdateCheck};
 use condo_update::UpdateStatus;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -32,7 +35,24 @@ pub struct Checking {
     manual: bool,
 }
 
+/// A download and installation in progress.
+pub struct Installing {
+    result: Receiver<Result<Installed, InstallError>>,
+    version: String,
+    manual: bool,
+}
+
 impl Controller {
+    /// Replaces how updates are installed (tests use a recording one).
+    pub fn set_update_installer(&mut self, installer: Arc<dyn UpdateInstaller>) {
+        self.installer = installer;
+    }
+
+    /// Waits for the background installation, if any, and shows its result.
+    pub fn finish_update_install(&mut self, ui: &AppWindow) {
+        self.poll_update_install(ui, true);
+    }
+
     /// Replaces how updates are looked for (tests use a scripted one).
     pub fn set_update_check(&mut self, check: Arc<dyn UpdateCheck>) {
         self.updater = check;
@@ -63,6 +83,7 @@ impl Controller {
     /// Forgets everything about updates when the person signs out.
     pub(super) fn clear_updates(&mut self, ui: &AppWindow) {
         self.update_check = None;
+        self.update_install = None;
         self.update_available = None;
         let backend = ui.global::<Backend>();
         backend.set_update_visible(false);
@@ -160,7 +181,8 @@ impl Controller {
                         backend.set_update_visible(true);
                     }
                 }
-                self.update_available = Some(status);
+                self.update_available = Some(status.clone());
+                self.start_update_install(ui, &status, manual);
             }
             Some(Err(error)) => {
                 backend.set_update_status(error.to_string().into());
@@ -174,6 +196,83 @@ impl Controller {
                     self.notice(ui, "error", UNEXPECTED);
                 }
             }
+        }
+    }
+
+    /// Downloads and installs `status`'s file, unless that is not possible or already done.
+    fn start_update_install(&mut self, ui: &AppWindow, status: &UpdateStatus, manual: bool) {
+        let UpdateStatus::Available {
+            version,
+            asset: Some(asset),
+            ..
+        } = status
+        else {
+            return;
+        };
+        let version = version.to_string();
+        if self.update_install.is_some() || self.update_installed.as_deref() == Some(&version) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (installer, asset, number) = (self.installer.clone(), asset.clone(), version.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(installer.install(&number, &asset));
+        });
+        ui.global::<Backend>()
+            .set_update_status(format!("A transferir a versão {version}…").into());
+        self.update_install = Some(Installing {
+            result: rx,
+            version,
+            manual,
+        });
+    }
+
+    /// Picks up the result of a finished installation. With `wait`, blocks until it finishes.
+    pub fn poll_update_install(&mut self, ui: &AppWindow, wait: bool) {
+        let Some(installing) = &self.update_install else {
+            return;
+        };
+        let outcome = if wait {
+            installing.result.recv().ok()
+        } else {
+            match installing.result.try_recv() {
+                Ok(outcome) => Some(outcome),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => None,
+            }
+        };
+        let (version, manual) = (installing.version.clone(), installing.manual);
+        self.update_install = None;
+        let backend = ui.global::<Backend>();
+        match outcome {
+            Some(Ok(Installed::Replaced)) => {
+                self.update_installed = Some(version.clone());
+                let text = format!(
+                    "A versão {version} foi instalada. Feche e volte a abrir a aplicação \
+                     para a usar."
+                );
+                backend.set_update_status(text.clone().into());
+                backend.set_update_text(text.into());
+                backend.set_update_visible(true);
+            }
+            Some(Ok(Installed::HandedOff(_))) => {
+                self.update_installed = Some(version.clone());
+                backend.set_update_status(
+                    format!("A versão {version} foi transferida. Conclua a instalação.").into(),
+                );
+                self.notice(
+                    ui,
+                    "success",
+                    "A atualização foi transferida. Conclua a instalação na janela que abriu.",
+                );
+            }
+            Some(Err(error)) => {
+                backend.set_update_status(format!("A versão {version} está disponível.").into());
+                if manual {
+                    self.notice(ui, "error", &error.to_string());
+                }
+            }
+            None => backend.set_update_status("".into()),
         }
     }
 
@@ -284,6 +383,9 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) -> Vec<Timer
     vec![
         tick(Duration::from_millis(250), |c, ui| {
             c.poll_update_check(ui, false)
+        }),
+        tick(Duration::from_millis(250), |c, ui| {
+            c.poll_update_install(ui, false)
         }),
         tick(DUE_CHECK_EVERY, |c, ui| c.auto_check_updates(ui)),
     ]

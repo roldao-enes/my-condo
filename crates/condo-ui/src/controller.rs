@@ -80,6 +80,10 @@ pub struct Controller {
     // Updates: how to look for them, the check in progress and what it found.
     updater: std::sync::Arc<dyn UpdateCheck>,
     opener: Box<dyn UrlOpener>,
+    installer: std::sync::Arc<dyn condo_app::install::UpdateInstaller>,
+    update_install: Option<updates::Installing>,
+    /// The version put in place during this run (the running one is still the old one).
+    update_installed: Option<String>,
     update_check: Option<updates::Checking>,
     update_available: Option<condo_update::UpdateStatus>,
     /// Set when starting the app upgraded the database; shown once after sign-in.
@@ -208,6 +212,11 @@ impl Controller {
             mail_test: None,
             updater: std::sync::Arc::new(SignedCheck::from_release_page()),
             opener: Box::new(NativeOpener),
+            installer: std::sync::Arc::new(condo_app::install::SystemInstaller::new(
+                paths.data_dir().join("updates"),
+            )),
+            update_install: None,
+            update_installed: None,
             update_check: None,
             update_available: None,
             upgrade_notice,
