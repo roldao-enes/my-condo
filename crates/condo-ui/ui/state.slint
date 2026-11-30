@@ -232,7 +232,11 @@ export global Backend {
     // Rust bumps this to tell forms to clear sensitive fields (e.g. after a failed login).
     in property <int> form-reset: 0;
 
+    // Email of the administrator who signed in last; when set, sign-in only asks for the password.
+    in property <string> remembered-email;
+
     callback login(string, string);
+    callback forget-login();
     callback setup(string, string, string, string);
     callback logout();
     callback navigate(string);

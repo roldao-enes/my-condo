@@ -325,8 +325,32 @@ impl Controller {
         let backend = ui.global::<Backend>();
         let needs_setup = auth::needs_setup(&self.conn).unwrap_or(false);
         backend.set_screen(if needs_setup { "setup" } else { "login" }.into());
+        self.show_remembered(ui);
         backend.set_role_options(strings(ROLES.iter().map(|r| r.label().to_owned())));
         backend.set_today_text(date(self.today()).into());
+    }
+
+    /// Loads the remembered administrator email (if any) into the sign-in screen.
+    fn show_remembered(&self, ui: &AppWindow) {
+        let email = std::fs::read_to_string(self.paths.last_login())
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default();
+        ui.global::<Backend>().set_remembered_email(email.into());
+    }
+
+    /// Best effort: failing to remember the email must never get in the way of signing in.
+    fn remember(&self, ui: &AppWindow, email: &str) {
+        let _ = std::fs::write(self.paths.last_login(), email);
+        ui.global::<Backend>().set_remembered_email(email.into());
+    }
+
+    /// "Use another account": the next sign-in asks for the email again.
+    pub fn forget_login(&mut self, ui: &AppWindow) {
+        let _ = std::fs::remove_file(self.paths.last_login());
+        let backend = ui.global::<Backend>();
+        backend.set_remembered_email("".into());
+        backend.set_form_error("".into());
+        self.reset_forms(ui);
     }
 
     fn notice(&self, ui: &AppWindow, kind: &str, text: &str) {
@@ -379,6 +403,7 @@ impl Controller {
             .attempt(&self.conn, &self.trail, email, password, (self.now)())
         {
             Ok(session) => {
+                self.remember(ui, &session.email);
                 self.reset_forms(ui);
                 self.enter(ui, session);
             }
@@ -420,6 +445,7 @@ impl Controller {
                     &format!("created the first administrator #{id} ({email}) during setup"),
                     None,
                 );
+                self.remember(ui, &email);
                 self.reset_forms(ui);
                 self.enter(
                     ui,
@@ -1456,6 +1482,7 @@ pub fn attach(ui: &AppWindow, controller: Controller) -> Rc<RefCell<Controller>>
         password.as_str(),
         confirm.as_str()
     ));
+    on!(on_forget_login, |c, ui| c.forget_login(&ui));
     on!(on_logout, |c, ui| c.logout(&ui));
     on!(on_navigate, |c, ui, page| c.navigate(&ui, page.as_str()));
     on!(on_select_year, |c, ui, index| c.select_year(&ui, index));

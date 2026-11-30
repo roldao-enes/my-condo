@@ -207,6 +207,10 @@ impl Harness {
 
     /// Signs in through the real login form.
     pub fn sign_in(&self, email: &str, password: &str) {
+        // Once an administrator has signed in, only the password is asked for.
+        if self.exists("Usar outra conta") {
+            self.click("Usar outra conta");
+        }
         self.type_into("Email", email);
         self.type_into("Palavra-passe", password);
         self.click("Entrar");
