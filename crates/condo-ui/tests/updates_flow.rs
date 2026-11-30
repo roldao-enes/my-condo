@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Duration;
 use common::{setup_admin, Harness, PASSWORD};
+use condo_app::install::{InstallError, Installed, UpdateInstaller};
 use condo_app::updates::{CheckError, UpdateCheck};
 use condo_ui::files::UrlOpener;
 use condo_update::{Asset, UpdateStatus};
@@ -100,6 +101,17 @@ fn use_check(h: &Harness, check: &Arc<Scripted>) {
 
 fn finish(h: &Harness) {
     h.controller.borrow_mut().finish_update_check(&h.ui);
+    h.controller.borrow_mut().finish_update_install(&h.ui);
+}
+
+/// Records what it was asked to install and answers with `outcome`.
+struct Installer(Mutex<Vec<String>>, Result<Installed, String>);
+
+impl UpdateInstaller for Installer {
+    fn install(&self, version: &str, _asset: &Asset) -> Result<Installed, InstallError> {
+        self.0.lock().unwrap().push(version.to_owned());
+        self.1.clone().map_err(InstallError::Install)
+    }
 }
 
 fn banner(h: &Harness) -> Option<String> {
@@ -347,4 +359,49 @@ fn an_upgraded_database_tells_the_person_where_the_safety_copy_is() {
     let h = h.restart();
     h.sign_in("ana@example.test", PASSWORD);
     assert_eq!(h.notice(), "");
+}
+
+#[test]
+fn a_newer_version_is_installed_by_itself_once_and_the_restart_is_asked_for() {
+    let h = Harness::fresh();
+    let installer = Arc::new(Installer(Mutex::default(), Ok(Installed::Replaced)));
+    h.controller
+        .borrow_mut()
+        .set_update_installer(installer.clone());
+    use_check(&h, &Scripted::new(vec![newer("9.0.0", false)]));
+    setup_admin(&h);
+    h.tall();
+    finish(&h);
+    assert_eq!(*installer.0.lock().unwrap(), ["9.0.0"]);
+    let text = banner(&h).expect("banner");
+    assert!(
+        text.contains("foi instalada") && text.contains("9.0.0"),
+        "{text}"
+    );
+
+    // Looking again in the same run does not install it a second time.
+    h.click("Definições");
+    h.click("Procurar agora");
+    finish(&h);
+    assert_eq!(installer.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_installation_keeps_the_banner_and_a_manual_check_says_why() {
+    let h = Harness::fresh();
+    let installer = Arc::new(Installer(Mutex::default(), Err("sem permissão".into())));
+    h.controller
+        .borrow_mut()
+        .set_update_installer(installer.clone());
+    use_check(&h, &Scripted::new(vec![newer("9.0.0", false)]));
+    setup_admin(&h);
+    h.tall();
+    finish(&h);
+    // Automatic: silent, the banner still points to the release page.
+    assert!(banner(&h).unwrap().contains("Está disponível"));
+
+    h.click("Definições");
+    h.click("Procurar agora");
+    finish(&h);
+    assert!(h.notice().contains("sem permissão"), "{}", h.notice());
 }

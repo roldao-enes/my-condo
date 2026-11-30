@@ -4,9 +4,10 @@ Installed apps learn about new versions from a **signed manifest** published wit
 are no app stores and no OS code-signing certificates involved; trust comes from one Ed25519 key that
 only you hold, whose public half is compiled into the app (`crates/condo-update/update-public-key.txt`).
 An app only believes a `latest.json` whose `latest.json.sig` verifies against that key, so a hijacked
-download host cannot push a fake update. The app **never installs anything by itself**: it tells the
-user a version is available and links to the release page. (Updating the data is separate and always safe: the app
-snapshots the database before any schema upgrade, see `docs/packaging.md`.)
+download host cannot push a fake update. Each asset's `sha256` and `size` are inside that signed
+file, so the installer file the app downloads is accepted only if it matches both. (Updating the
+data is separate and always safe: the app snapshots the database before any schema upgrade, see
+`docs/packaging.md`.)
 
 ## What the app does
 
@@ -16,6 +17,18 @@ snapshots the database before any schema upgrade, see `docs/packaging.md`.)
   versions. A newer version shows a banner with **Ver novidades** (opens the release page in the
   browser) and **Mais tarde** (hides that version until a newer one appears). If the running version
   is below `minimum_version`, the banner cannot be put off.
+* Whenever a check (automatic or **Procurar agora**) finds a newer version with a file for this
+  system, the app also **downloads and installs it in the background**, best effort. Nothing is
+  restarted: the banner says the new version is installed and runs the next time the app is
+  opened. How, per release file (only tools every such machine has, no admin rights on Windows/macOS):
+  * `.exe` (Windows): the running file is renamed aside and the new one put in its place.
+  * `.dmg` (macOS): mounted with `hdiutil`, the app copied over the running bundle with `ditto`.
+  * `.deb` (Linux): `apt-get install` through `pkexec` (the desktop's password prompt).
+
+  If that cannot be done (no write permission, a tool missing, a development build), the verified
+  file is opened with the system's own installer instead, and if even that fails the banner and
+  **Ver novidades** remain. Failures are silent for the automatic check, reported for a manual one.
+  Turning off the automatic check also stops automatic installs.
 * **Definições > Atualizações** has a checkbox to turn the automatic check off, a **Procurar agora**
   button, and the installed version. Failures of the automatic check are silent (being offline is
   normal); a manual check says what went wrong.

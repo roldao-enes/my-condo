@@ -5,6 +5,7 @@
 
 pub mod audit;
 pub mod backup;
+pub mod install;
 pub mod mailer;
 pub mod paths;
 pub mod portable;

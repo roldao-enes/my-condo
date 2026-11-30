@@ -50,8 +50,10 @@ impl Harness {
             })));
         let now = now.unwrap_or_else(|| Rc::new(Cell::new(start_of_test())));
         let clock_source = now.clone();
-        let controller =
+        let mut controller =
             Controller::open(&paths, Rc::new(move || clock_source.get())).expect("open app");
+        // Never download or install anything for real; tests that care script their own.
+        controller.set_update_installer(std::sync::Arc::new(NeverInstalls));
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(1360, 800));
         let controller = condo_ui::controller::attach(&ui, controller);
@@ -319,4 +321,17 @@ impl Harness {
 /// The bank statement used by the Node app's tests.
 pub fn statement_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bank_statement.tsv")
+}
+
+/// The default installer of every test: fails without touching the network or the machine.
+pub struct NeverInstalls;
+
+impl condo_app::install::UpdateInstaller for NeverInstalls {
+    fn install(
+        &self,
+        _version: &str,
+        _asset: &condo_update::Asset,
+    ) -> Result<condo_app::install::Installed, condo_app::install::InstallError> {
+        Err(condo_app::install::InstallError::Install("test".into()))
+    }
 }
