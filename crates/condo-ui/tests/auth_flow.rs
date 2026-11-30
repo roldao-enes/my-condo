@@ -133,8 +133,7 @@ fn enter_moves_through_the_login_form_and_submits() {
     );
     h.click("Terminar sessão");
 
-    h.type_into("Email", "ana@example.test");
-    h.press(slint::platform::Key::Return); // moves on to the password field
+    // The remembered account leaves only the password, already focused.
     for ch in PASSWORD.chars() {
         let key: slint::SharedString = ch.into();
         slint::ComponentHandle::window(&h.ui)
@@ -184,4 +183,36 @@ fn a_returning_administrator_can_sign_in_again_after_every_logout() {
         h.sign_in("ana@example.test", PASSWORD);
         assert_eq!(h.screen(), "main", "round {round}: {}", h.error());
     }
+}
+
+#[test]
+fn the_last_administrator_is_remembered_and_only_the_password_is_asked() {
+    let h = Harness::fresh();
+    common::setup_admin(&h);
+    h.click("Terminar sessão");
+
+    // The account that just signed in is remembered: no email box, just the password.
+    assert_eq!(
+        h.backend().get_remembered_email().as_str(),
+        "ana@example.test"
+    );
+    assert!(!h.exists("Email"));
+    h.type_into("Palavra-passe", "wrong password!!");
+    h.click("Entrar");
+    assert_eq!(h.error(), "Email ou palavra-passe incorretos.");
+    h.type_into("Palavra-passe", PASSWORD);
+    h.click("Entrar");
+    assert_eq!(h.screen(), "main", "error: {}", h.error());
+    h.click("Terminar sessão");
+
+    // It survives a restart, and "use another account" brings the email box back for good.
+    let restarted = h.restart();
+    assert_eq!(
+        restarted.backend().get_remembered_email().as_str(),
+        "ana@example.test"
+    );
+    restarted.click("Usar outra conta");
+    assert!(restarted.exists("Email"));
+    assert_eq!(restarted.backend().get_remembered_email().as_str(), "");
+    assert!(!restarted.restart().exists("Usar outra conta"));
 }

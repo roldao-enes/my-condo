@@ -54,6 +54,12 @@ impl AppPaths {
         self.data_dir.join("audit")
     }
 
+    /// The email of the last administrator who signed in (never a password), so the sign-in
+    /// screen only has to ask for the password.
+    pub fn last_login(&self) -> PathBuf {
+        self.data_dir.join("last-login")
+    }
+
     /// Safety copies made before a restore.
     pub fn backups_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
@@ -70,6 +76,7 @@ mod tests {
         assert_eq!(paths.database(), Path::new("/data/condo/condo.db"));
         assert_eq!(paths.audit_dir(), Path::new("/data/condo/audit"));
         assert_eq!(paths.backups_dir(), Path::new("/data/condo/backups"));
+        assert_eq!(paths.last_login(), Path::new("/data/condo/last-login"));
     }
 
     // One test touches the environment, so it cannot race with another.

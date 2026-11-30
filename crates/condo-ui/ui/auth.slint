@@ -136,15 +136,45 @@ export component LoginScreen inherits AuthFrame {
     changed reset-token => {
         password.text = "";
     }
+    property <bool> quick: Backend.remembered-email != "";
+    // The email field only exists while no account is remembered; its text lives here.
+    property <string> typed-email;
+    property <string> login-email: quick ? Backend.remembered-email : typed-email;
     init => {
-        email.focus-field();
+        if (root.quick) {
+            password.focus-field();
+        }
     }
 
     if Backend.form-error != "": InlineError {
         text: Backend.form-error;
     }
-    email := TextField {
+    if root.quick: HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+        Text {
+            text: Backend.remembered-email;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        AppButton {
+            kind: "ghost";
+            text: "Usar outra conta";
+            clicked => {
+                Backend.forget-login();
+            }
+        }
+    }
+    if !root.quick: TextField {
         label: "Email";
+        text <=> root.typed-email;
+        init => {
+            self.focus-field();
+        }
         accepted => {
             password.focus-field();
         }
@@ -154,7 +184,7 @@ export component LoginScreen inherits AuthFrame {
         label: "Palavra-passe";
         password: true;
         accepted => {
-            Backend.login(email.text, password.text);
+            Backend.login(root.login-email, password.text);
         }
     }
 
@@ -164,7 +194,7 @@ export component LoginScreen inherits AuthFrame {
         enabled: !Backend.busy;
         arrow: true;
         clicked => {
-            Backend.login(email.text, password.text);
+            Backend.login(root.login-email, password.text);
         }
     }
 
