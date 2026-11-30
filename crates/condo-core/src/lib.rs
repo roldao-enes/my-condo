@@ -1,6 +1,7 @@
 //! Pure domain logic for Meu Condominio. No I/O, no OS-specific code.
 
 pub mod balances;
+pub mod budget;
 pub mod locale;
 pub mod occupancy;
 pub mod providers;

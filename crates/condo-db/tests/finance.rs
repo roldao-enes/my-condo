@@ -672,3 +672,175 @@ fn only_owners_hold_an_account_so_a_resident_can_be_neither_billed_nor_identifie
     finance::identify(&mut conn, user, tx, Some(owner), Some(unit), true).unwrap();
     assert_eq!(count(&conn, "finance_tags"), 1);
 }
+
+/// Four quotas of 100 € for the owner, created out of order; returns their ids by due month.
+fn four_quotas(conn: &mut Connection, user: i64, unit: i64, owner: i64) -> Vec<i64> {
+    [(3, "March"), (1, "January"), (4, "April"), (2, "February")]
+        .iter()
+        .map(|(month, name)| {
+            finance::create_charge(
+                conn,
+                user,
+                &NewCharge {
+                    owner_id: owner,
+                    unit_id: unit,
+                    description: format!("{name} dues"),
+                    due_date: d(2025, *month, 28),
+                    amount: 10_000,
+                },
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+fn paid_on(conn: &Connection, charge: i64) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0) FROM finance_payments WHERE charge_id = ?1",
+        [charge],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn one_lump_payment_settles_the_oldest_quotas_first() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let [march, january, april, february] = four_quotas(&mut conn, user, unit, owner)[..] else {
+        unreachable!()
+    };
+    import(
+        &mut conn,
+        user,
+        "2025-05-02\t2025-05-02\tTRF Owner\t250\t900",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+
+    // Nobody paid it yet as far as the app knows: it asks for the payer first.
+    let err = finance::auto_allocate(&mut conn, user, Some(tx)).unwrap_err();
+    assert!(matches!(err, ServiceError::Rejected(_)), "{err}");
+    assert_eq!(count(&conn, "finance_payments"), 0);
+
+    finance::identify(&mut conn, user, tx, Some(owner), Some(unit), false).unwrap();
+    let done = finance::auto_allocate(&mut conn, user, Some(tx)).unwrap();
+    assert_eq!((done.movements, done.charges, done.amount), (1, 3, 25_000));
+    // January and February in full, March half; April untouched.
+    assert_eq!(
+        [january, february, march, april].map(|c| paid_on(&conn, c)),
+        [10_000, 10_000, 5_000, 0]
+    );
+
+    // Running it again finds nothing left to assign.
+    assert!(matches!(
+        finance::auto_allocate(&mut conn, user, Some(tx)),
+        Err(ServiceError::Rejected(_))
+    ));
+    assert_eq!(
+        finance::auto_allocate(&mut conn, user, None).unwrap(),
+        finance::AutoAllocated::default()
+    );
+    let audited: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM audit_events WHERE action = 'finance.payment_auto_matched'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audited, 1);
+}
+
+#[test]
+fn a_second_payment_continues_where_the_first_stopped_and_extra_money_stays_unassigned() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let quotas = four_quotas(&mut conn, user, unit, owner);
+    import(
+        &mut conn,
+        user,
+        "2025-05-02\t2025-05-02\tTRF Owner\t150\t900\n2025-06-02\t2025-06-02\tTRF Owner\t400\t1300",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE finance_transactions SET owner_id = ?1, unit_id = ?2 WHERE amount > 0",
+        [owner, unit],
+    )
+    .unwrap();
+
+    // Everything identified is handled at once, oldest movement first.
+    let done = finance::auto_allocate(&mut conn, user, None).unwrap();
+    assert_eq!((done.movements, done.amount), (2, 40_000));
+    for quota in &quotas {
+        assert_eq!(paid_on(&conn, *quota), 10_000);
+    }
+    // 550 € arrived for 400 € owed: 150 € is still unassigned.
+    let left: i64 = conn
+        .query_row(
+            "SELECT SUM(amount) - (SELECT SUM(amount) FROM finance_payments) FROM finance_transactions",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 15_000);
+}
+
+#[test]
+fn a_payment_is_never_put_on_someone_elses_quotas() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let quotas = four_quotas(&mut conn, user, unit, owner);
+    // A second owner, in another unit, with a quota of their own.
+    let other_unit = residency::create_unit(&mut conn, user, "1B", "1").unwrap();
+    residency::assign(
+        &mut conn,
+        user,
+        &Placement {
+            unit_id: other_unit,
+            person: PersonRef::New {
+                name: "Other".into(),
+                email: None,
+                phone: None,
+            },
+            role: UnitRole::Owner,
+            start_date: d(2025, 1, 1),
+        },
+        d(TODAY.0, TODAY.1, TODAY.2),
+    )
+    .unwrap();
+    let other: i64 = conn
+        .query_row("SELECT id FROM people WHERE name = 'Other'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let theirs = finance::create_charge(
+        &mut conn,
+        user,
+        &NewCharge {
+            owner_id: other,
+            unit_id: other_unit,
+            description: "Dues".into(),
+            due_date: d(2024, 1, 1),
+            amount: 10_000,
+        },
+    )
+    .unwrap();
+
+    import(
+        &mut conn,
+        user,
+        "2025-05-02\t2025-05-02\tTRF Owner\t100\t900",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+    finance::identify(&mut conn, user, tx, Some(owner), Some(unit), false).unwrap();
+    finance::auto_allocate(&mut conn, user, None).unwrap();
+    assert_eq!(paid_on(&conn, theirs), 0);
+    assert_eq!(paid_on(&conn, quotas[1]), 10_000);
+
+    // Unknown movements are refused.
+    assert!(matches!(
+        finance::auto_allocate(&mut conn, user, Some(999)),
+        Err(ServiceError::NotFound(_))
+    ));
+}

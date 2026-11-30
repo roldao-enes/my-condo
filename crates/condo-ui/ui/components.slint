@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 
 export component Icon inherits Image {
     in property <length> size: 18px;
@@ -557,7 +557,9 @@ export component Modal inherits Rectangle {
 
         card := Rectangle {
             width: min(root.card-width, root.width - 32px);
-            height: min(content.preferred-height, root.height - 32px);
+            // As tall as the content needs, but never taller than the window: past that the
+            // body scrolls and the title stays put.
+            height: min(64px + 20px + header.preferred-height + body.preferred-height, root.height - 32px);
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2 + (1 - root.appear) * 16px;
             opacity: root.appear;
@@ -571,8 +573,10 @@ export component Modal inherits Rectangle {
 
             content := VerticalLayout {
                 padding: 32px;
+                padding-right: 20px;
                 spacing: 20px;
-                HorizontalLayout {
+                header := HorizontalLayout {
+                    padding-right: 12px;
                     Text {
                         text: root.title;
                         font-size: 20px;
@@ -591,7 +595,18 @@ export component Modal inherits Rectangle {
                     }
                 }
 
-                @children
+                scroll := ScrollView {
+                    content-width: self.visible-width;
+                    content-height: body.preferred-height;
+                    body := VerticalLayout {
+                        x: 0px;
+                        // A fixed gutter for the scrollbar (the card's right padding is
+                        // smaller by as much, so a dialog that fits looks the same).
+                        width: scroll.visible-width - 12px;
+                        spacing: 20px;
+                        @children
+                    }
+                }
             }
         }
     }
@@ -1110,5 +1125,29 @@ export component TextArea inherits VerticalLayout {
             color: Theme.muted;
             text: root.placeholder;
         }
+    }
+}
+
+// A thin bar showing how much of something is done, 0 to 1. Screen readers get the label and
+// the value text, since the bar itself says nothing to them.
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    in property <string> value-text;
+    in property <color> fill: Theme.green;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface-alt;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+
+    Rectangle {
+        x: 0px;
+        width: parent.width * Math.max(0.0, Math.min(1.0, root.value));
+        border-radius: 3px;
+        background: root.fill;
     }
 }

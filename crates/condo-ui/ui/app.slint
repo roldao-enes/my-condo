@@ -9,7 +9,7 @@ import { Shell } from "shell.slint";
 import { FadeIn } from "components.slint";
 import { SettingsPage, RestoreDialog, ImportDialog } from "settings.slint";
 import { AnnouncementsPage, AnnouncementPage, NewAnnouncementDialog, QueueConfirmDialog } from "announcements.slint";
-import { FinancesPage, ChargeDialog, ClassifyDialog, PaymentDialog, TagDialog, TagRemoveDialog, ReportDialog } from "finances.slint";
+import { FinancesPage, ChargeDialog, ClassifyDialog, PaymentDialog, TagDialog, TagRemoveDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
 import { ProvidersPage, ProviderDialog, ProviderTagDialog, ProviderRemoveDialog } from "providers.slint";
 import { OverviewPage, UnitsPage, PeoplePage, UnitDialog, OnboardDialog, OffboardDialog, EditPersonDialog, DetailDialog } from "residency.slint";
 
@@ -137,6 +137,21 @@ export component AppWindow inherits Window {
     }
 
     if Backend.screen == "main" && Backend.dialog == "charge": ChargeDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if Backend.screen == "main" && Backend.dialog == "budget-line": BudgetLineDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if Backend.screen == "main" && Backend.dialog == "budget-emit": BudgetEmitDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if Backend.screen == "main" && Backend.dialog == "budget-fund": BudgetFundDialog {
         width: parent.width;
         height: parent.height;
     }

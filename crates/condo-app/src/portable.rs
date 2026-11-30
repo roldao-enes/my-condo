@@ -71,7 +71,7 @@ struct YearTable {
 }
 
 /// Year tables in load order (parents before children).
-const YEAR_TABLES: [YearTable; 7] = [
+const YEAR_TABLES: [YearTable; 9] = [
     YearTable {
         name: "finance_transactions",
         from: "finance_transactions t",
@@ -102,6 +102,16 @@ const YEAR_TABLES: [YearTable; 7] = [
         from: "email_attempts t JOIN email_jobs j ON j.id = t.email_job_id
                JOIN announcements a ON a.id = j.announcement_id",
         year: "substr(a.created_at, 1, 4)",
+    },
+    YearTable {
+        name: "budgets",
+        from: "budgets t",
+        year: "CAST(t.year AS TEXT)",
+    },
+    YearTable {
+        name: "budget_lines",
+        from: "budget_lines t",
+        year: "CAST(t.year AS TEXT)",
     },
     YearTable {
         name: "audit_events",

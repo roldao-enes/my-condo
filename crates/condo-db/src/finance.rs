@@ -230,38 +230,8 @@ pub fn years(conn: &Connection) -> rusqlite::Result<Vec<i32>> {
     .collect()
 }
 
-pub fn list(conn: &Connection) -> rusqlite::Result<FinanceData> {
-    let transactions = conn
-        .prepare(
-            "SELECT t.id, t.date, t.value_date, t.description, t.amount, t.balance, t.category,
-                    t.tag_id, g.name, t.owner_id, t.unit_id, r.name, u.label,
-                    g.provider_id IS NOT NULL
-               FROM finance_transactions t
-               LEFT JOIN finance_tags g ON g.id = t.tag_id
-               LEFT JOIN people r ON r.id = t.owner_id
-               LEFT JOIN units u ON u.id = t.unit_id
-              ORDER BY t.date DESC, t.id DESC",
-        )?
-        .query_map([], |row| {
-            Ok(TransactionView {
-                id: row.get(0)?,
-                date: row.get(1)?,
-                value_date: row.get(2)?,
-                description: row.get(3)?,
-                amount: row.get(4)?,
-                balance: row.get(5)?,
-                category: enum_column(row, 6, ExpenseCategory::parse)?,
-                tag_id: row.get(7)?,
-                tag_name: row.get(8)?,
-                owner_id: row.get(9)?,
-                unit_id: row.get(10)?,
-                owner_name: row.get(11)?,
-                unit_label: row.get(12)?,
-                tag_is_provider: row.get(13)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-
+/// Every charge (by due date) and every payment that settles one.
+pub fn ledger(conn: &Connection) -> rusqlite::Result<(Vec<Charge>, Vec<Payment>)> {
     let charges = conn
         .prepare(
             "SELECT c.id, c.owner_id, c.unit_id, r.name, u.label, c.description, c.due_date,
@@ -296,6 +266,43 @@ pub fn list(conn: &Connection) -> rusqlite::Result<FinanceData> {
             })
         })?
         .collect::<Result<_, _>>()?;
+
+    Ok((charges, payments))
+}
+
+pub fn list(conn: &Connection) -> rusqlite::Result<FinanceData> {
+    let transactions = conn
+        .prepare(
+            "SELECT t.id, t.date, t.value_date, t.description, t.amount, t.balance, t.category,
+                    t.tag_id, g.name, t.owner_id, t.unit_id, r.name, u.label,
+                    g.provider_id IS NOT NULL
+               FROM finance_transactions t
+               LEFT JOIN finance_tags g ON g.id = t.tag_id
+               LEFT JOIN people r ON r.id = t.owner_id
+               LEFT JOIN units u ON u.id = t.unit_id
+              ORDER BY t.date DESC, t.id DESC",
+        )?
+        .query_map([], |row| {
+            Ok(TransactionView {
+                id: row.get(0)?,
+                date: row.get(1)?,
+                value_date: row.get(2)?,
+                description: row.get(3)?,
+                amount: row.get(4)?,
+                balance: row.get(5)?,
+                category: enum_column(row, 6, ExpenseCategory::parse)?,
+                tag_id: row.get(7)?,
+                tag_name: row.get(8)?,
+                owner_id: row.get(9)?,
+                unit_id: row.get(10)?,
+                owner_name: row.get(11)?,
+                unit_label: row.get(12)?,
+                tag_is_provider: row.get(13)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let (charges, payments) = ledger(conn)?;
 
     let mut accounts: Vec<Account> = conn
         .prepare(
@@ -785,6 +792,135 @@ pub fn allocate(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// What [`auto_allocate`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AutoAllocated {
+    /// Movements that had something assigned.
+    pub movements: usize,
+    /// Quotas that received a payment (a quota paid in two movements counts twice).
+    pub charges: usize,
+    /// Cents assigned in all.
+    pub amount: i64,
+}
+
+/// Assigns income to the quotas of whoever paid it, oldest due date first, so one payment that
+/// covers many quotas (an owner settling the whole year at once) needs no quota-by-quota matching.
+///
+/// Only movements already **identified** with an owner and unit are considered, and only that
+/// owner's quotas for that unit, so nobody's payment is ever put on someone else's quota. What is
+/// left over once those quotas are paid stays unassigned. With `transaction_id` just that movement
+/// is handled, and a reason is given when nothing can be done; without it, every identified
+/// movement with something left to assign is.
+pub fn auto_allocate(
+    conn: &mut Connection,
+    actor_id: i64,
+    transaction_id: Option<i64>,
+) -> ServiceResult<AutoAllocated> {
+    let tx = write_tx(conn)?;
+    if let Some(id) = transaction_id {
+        let found: Option<(i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT amount, owner_id FROM finance_transactions WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match found {
+            None => return Err(ServiceError::NotFound("Movimento não encontrado.".into())),
+            Some((amount, _)) if amount <= 0 => {
+                return Err(ServiceError::Rejected(
+                    "Só as entradas podem ser associadas a quotas.".into(),
+                ))
+            }
+            Some((_, None)) => {
+                return Err(ServiceError::Rejected(
+                    "Identifique primeiro o proprietário que fez este pagamento.".into(),
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+
+    // (movement, owner, unit, cents not yet assigned), oldest movement first.
+    let movements: Vec<(i64, i64, i64, i64)> = tx
+        .prepare(
+            "SELECT t.id, t.owner_id, t.unit_id,
+                    t.amount - COALESCE((SELECT SUM(amount) FROM finance_payments
+                                          WHERE transaction_id = t.id), 0)
+               FROM finance_transactions t
+              WHERE t.amount > 0 AND t.owner_id IS NOT NULL AND t.unit_id IS NOT NULL
+                AND (?1 IS NULL OR t.id = ?1)
+              ORDER BY t.date, t.id",
+        )?
+        .query_map([transaction_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut done = AutoAllocated::default();
+    for (movement, owner_id, unit_id, mut left) in movements {
+        if left <= 0 {
+            continue;
+        }
+        // (quota, cents still owed), oldest due date first.
+        let open: Vec<(i64, i64)> = tx
+            .prepare(
+                "SELECT c.id, c.amount - COALESCE((SELECT SUM(amount) FROM finance_payments
+                                                     WHERE charge_id = c.id), 0)
+                   FROM finance_charges c
+                  WHERE c.owner_id = ?1 AND c.unit_id = ?2
+                  ORDER BY c.due_date, c.id",
+            )?
+            .query_map([owner_id, unit_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut assigned = Vec::new();
+        for (charge_id, owed) in open {
+            if left == 0 {
+                break;
+            }
+            let part = owed.min(left);
+            if part <= 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO finance_payments (transaction_id, charge_id, amount)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (transaction_id, charge_id)
+                 DO UPDATE SET amount = finance_payments.amount + excluded.amount",
+                params![movement, charge_id, part],
+            )?;
+            left -= part;
+            assigned.push(json!({ "chargeId": charge_id, "amount": part }));
+        }
+        if assigned.is_empty() {
+            continue;
+        }
+        let total: i64 = assigned
+            .iter()
+            .map(|a| a["amount"].as_i64().unwrap_or(0))
+            .sum();
+        audit_events::record(
+            &tx,
+            actor_id,
+            "finance.payment_auto_matched",
+            "transaction",
+            movement,
+            Some(&json!({ "allocations": assigned, "amount": total })),
+        )?;
+        done.movements += 1;
+        done.charges += assigned.len();
+        done.amount += total;
+    }
+    if done.movements == 0 && transaction_id.is_some() {
+        return Err(ServiceError::Rejected(
+            "Este proprietário não tem quotas por pagar nesta fração, ou o pagamento já está todo associado."
+                .into(),
+        ));
+    }
+    tx.commit()?;
+    Ok(done)
 }
 
 /// Reverses a payment match. The audit row keeps the removed allocation.

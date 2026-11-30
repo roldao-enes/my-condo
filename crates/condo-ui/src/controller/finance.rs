@@ -7,23 +7,28 @@ use condo_app::audit::quote;
 use condo_audit::AuditFailure;
 use condo_core::balances::finance_balances;
 use condo_core::locale::{amount_input, date, money, parse_input_date};
+use condo_core::occupancy::UnitRole;
 use condo_core::report::{
     annual_report, financial_report, report_clipboard, report_document, ExpenseCategory,
 };
 use condo_core::statement::{decode_statement, parse_money};
 use condo_core::tags::{MatchType, TagCategory};
+use condo_db::budget::{self, Emission, LineInput};
 use condo_db::finance::{self, NewCharge, TagInput};
+use condo_db::providers;
 use condo_db::ServiceError;
 use slint::ComponentHandle;
 
 use super::{friendly, model, strings, Controller};
 use crate::viewmodel::finance as fin;
 use crate::{
-    AccountRow, AppWindow, Backend, BreakdownRow, ChargeRow, MatchRow, ReportSection, StatCard,
-    TagDraft, TagRow, TxRow,
+    AccountRow, AppWindow, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow, MatchRow,
+    ReportSection, StatCard, TagDraft, TagRow, TxRow,
 };
 
 /// Largest statement accepted, as in the web app.
+/// The numbers of instalments offered when issuing quotas.
+const INSTALMENTS: [u32; 6] = [1, 2, 3, 4, 6, 12];
 const MAX_STATEMENT_BYTES: u64 = 2 * 1024 * 1024;
 const MATCH_TYPES: [MatchType; 2] = [MatchType::Exact, MatchType::Contains];
 const TAG_CATEGORIES: [TagCategory; 3] = [
@@ -39,6 +44,15 @@ pub struct PayState {
     available: i64,
     /// (charge id, outstanding cents) behind picker rows 1...
     charges: Vec<(i64, i64)>,
+}
+
+/// A fund may be left empty: a blank amount is zero.
+fn parse_money_or_zero(amount: &str) -> Result<i64, ServiceError> {
+    if amount.trim().is_empty() {
+        Ok(0)
+    } else {
+        parse_money(amount).map_err(ServiceError::from)
+    }
 }
 
 fn invalid(message: &str) -> ServiceError {
@@ -177,6 +191,256 @@ impl Controller {
         backend.set_fin_can_charge(page.can_charge);
         backend.set_fin_empty_text(page.empty_text.clone().into());
         self.finance = Some(data);
+        self.refresh_budget(ui);
+    }
+
+    // --- The yearly budget --------------------------------------------------------------
+
+    /// Owners to share the budget: one per unit that has an owner in the year shown.
+    fn budget_owners(&self) -> i64 {
+        self.directory
+            .units
+            .iter()
+            .filter(|u| {
+                self.directory
+                    .relationships
+                    .iter()
+                    .any(|r| r.unit_id == u.id && r.role == UnitRole::Owner && r.end_date.is_none())
+            })
+            .count() as i64
+    }
+
+    fn refresh_budget(&mut self, ui: &AppWindow) {
+        let year = self.year();
+        let (Ok(current), Ok(previous)) = (
+            budget::get(&self.conn, year),
+            budget::get(&self.conn, year - 1),
+        ) else {
+            self.notice(ui, "error", super::UNEXPECTED);
+            return;
+        };
+        let page = fin::budget_page(&current, self.budget_owners(), !previous.lines.is_empty());
+        let backend = ui.global::<Backend>();
+        backend.set_fin_budget_tiles(model(
+            page.tiles
+                .iter()
+                .map(|t| StatCard {
+                    label: t.label.clone().into(),
+                    value: t.value.clone().into(),
+                    caption: t.caption.clone().into(),
+                })
+                .collect(),
+        ));
+        backend.set_fin_budget_lines(model(
+            page.lines
+                .iter()
+                .map(|l| BudgetRow {
+                    id: l.id as i32,
+                    label: l.label.clone().into(),
+                    provider: l.provider.clone().into(),
+                    amount: l.amount.clone().into(),
+                    share: l.share,
+                })
+                .collect(),
+        ));
+        backend.set_fin_budget_can_copy(page.can_copy);
+        backend.set_fin_budget_can_emit(page.can_emit);
+        backend.set_fin_budget_emitted(page.emitted.into());
+        backend.set_budget_emit_summary(page.emit_summary.into());
+        backend.set_fin_budget_empty(page.empty_text.into());
+    }
+
+    /// `id` of -1 adds a line to the budget of the year shown.
+    pub fn open_budget_line(&mut self, ui: &AppWindow, id: i32) {
+        let year = self.year();
+        let Ok(current) = budget::get(&self.conn, year) else {
+            return self.notice(ui, "error", super::UNEXPECTED);
+        };
+        let providers = providers::list(&self.conn).unwrap_or_default();
+        self.budget_providers = std::iter::once(None)
+            .chain(providers.iter().map(|p| Some(p.id)))
+            .collect();
+        let backend = ui.global::<Backend>();
+        backend.set_budget_provider_options(strings(
+            std::iter::once("Sem fornecedor".to_owned()).chain(
+                providers
+                    .iter()
+                    .map(|p| format!("{} · {}", p.name, p.kind.label())),
+            ),
+        ));
+        let draft = if id < 0 {
+            BudgetDraft {
+                id: -1,
+                provider_index: 0,
+                label: "".into(),
+                amount: "".into(),
+            }
+        } else {
+            let Some(line) = current.lines.iter().find(|l| l.id == i64::from(id)) else {
+                return;
+            };
+            BudgetDraft {
+                id,
+                provider_index: self
+                    .budget_providers
+                    .iter()
+                    .position(|p| *p == line.provider_id)
+                    .unwrap_or(0) as i32,
+                label: line.label.clone().into(),
+                amount: amount_input(line.amount).into(),
+            }
+        };
+        backend.set_budget_draft(draft);
+        self.open_dialog(ui, "budget-line");
+    }
+
+    pub fn save_budget_line(
+        &mut self,
+        ui: &AppWindow,
+        id: i32,
+        provider: i32,
+        label: &str,
+        amount: &str,
+    ) {
+        let year = self.year();
+        let existing = (id >= 0).then_some(i64::from(id));
+        let provider_id = usize::try_from(provider)
+            .ok()
+            .and_then(|i| self.budget_providers.get(i).copied())
+            .flatten();
+        let intent = format!("save the {year} budget line {}", quote(label, 160));
+        let cents = match parse_money(amount).map_err(ServiceError::from) {
+            Ok(cents) => cents,
+            Err(error) => {
+                return self.reject(ui, "finance.budget.line", &self.actor(), &intent, &error)
+            }
+        };
+        // A line for a provider is named after it unless the person chose another name.
+        let label = match (label.trim(), provider_id) {
+            ("", Some(provider)) => providers::list(&self.conn)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == provider)
+                .map(|p| p.name)
+                .unwrap_or_default(),
+            (label, _) => label.to_owned(),
+        };
+        let input = LineInput {
+            provider_id,
+            label,
+            amount: cents,
+        };
+        let note = format!(
+            "{year} budget line {} of {}",
+            quote(&input.label, 160),
+            money(cents)
+        );
+        self.mutate(
+            ui,
+            "finance.budget.line",
+            &intent,
+            "Despesa guardada no orçamento.",
+            move |conn, actor, _| budget::save_line(conn, actor, year, existing, &input),
+            move |id| format!("saved {note} (line #{id})"),
+        );
+    }
+
+    pub fn delete_budget_line(&mut self, ui: &AppWindow, id: i32) {
+        let id = i64::from(id);
+        self.mutate(
+            ui,
+            "finance.budget.delete",
+            &format!("remove budget line #{id}"),
+            "Despesa removida do orçamento.",
+            move |conn, actor, _| budget::delete_line(conn, actor, id),
+            move |()| format!("removed budget line #{id}"),
+        );
+    }
+
+    pub fn open_budget_fund(&mut self, ui: &AppWindow) {
+        let fund = budget::get(&self.conn, self.year()).map_or(0, |b| b.fund);
+        ui.global::<Backend>()
+            .set_budget_fund_text(amount_input(fund).into());
+        self.open_dialog(ui, "budget-fund");
+    }
+
+    pub fn save_budget_fund(&mut self, ui: &AppWindow, amount: &str) {
+        let year = self.year();
+        let intent = format!("set the {year} fund");
+        let cents = match parse_money_or_zero(amount) {
+            Ok(cents) => cents,
+            Err(error) => {
+                return self.reject(ui, "finance.budget.fund", &self.actor(), &intent, &error)
+            }
+        };
+        self.mutate(
+            ui,
+            "finance.budget.fund",
+            &intent,
+            "Fundo guardado no orçamento.",
+            move |conn, actor, _| budget::set_fund(conn, actor, year, cents),
+            move |()| format!("set the {year} fund to {}", money(cents)),
+        );
+    }
+
+    pub fn open_budget_emit(&mut self, ui: &AppWindow) {
+        ui.global::<Backend>()
+            .set_budget_emit_options(strings(INSTALMENTS.iter().map(|n| match n {
+                1 => "1 (pagamento único)".to_owned(),
+                n => format!("{n} prestações mensais"),
+            })));
+        self.open_dialog(ui, "budget-emit");
+    }
+
+    /// Issues every owner's share of the year's budget as quotas.
+    pub fn emit_budget(&mut self, ui: &AppWindow, name: &str, first_due: &str, instalments: i32) {
+        let year = self.year();
+        let intent = format!("issue the {year} budget quotas {}", quote(name, 190));
+        let Some(first_due) = parse_input_date(first_due) else {
+            return self.reject(
+                ui,
+                "finance.budget.emit",
+                &self.actor(),
+                &intent,
+                &invalid("Introduza uma data válida (dd/mm/aaaa)."),
+            );
+        };
+        let input = Emission {
+            description: name.to_owned(),
+            first_due,
+            instalments: usize::try_from(instalments)
+                .ok()
+                .and_then(|i| INSTALMENTS.get(i).copied())
+                .unwrap_or(1),
+        };
+        self.mutate(
+            ui,
+            "finance.budget.emit",
+            &intent,
+            "Quotas emitidas. Pode vê-las no separador Dívida.",
+            move |conn, actor, _| budget::emit_quotas(conn, actor, year, &input),
+            move |done| {
+                format!(
+                    "issued {} quotas of the {year} budget to {} owners ({} each in all)",
+                    done.charges,
+                    done.owners,
+                    money(done.per_owner)
+                )
+            },
+        );
+    }
+
+    /// Starts the year's budget from the previous year's.
+    pub fn copy_budget(&mut self, ui: &AppWindow) {
+        let year = self.year();
+        self.mutate(
+            ui,
+            "finance.budget.copy",
+            &format!("copy the {} budget into {year}", year - 1),
+            "Orçamento do ano anterior copiado. Ajuste os montantes.",
+            move |conn, actor, _| budget::copy_from_previous(conn, actor, year),
+            move |lines| format!("copied {lines} budget lines from {} into {year}", year - 1),
+        );
     }
 
     // --- Filters ------------------------------------------------------------------------
@@ -547,6 +811,55 @@ impl Controller {
         self.after_payment_change(ui, ok, tx_id);
     }
 
+    /// Assigns an identified payment (or, with a negative `tx_id`, every identified payment) to
+    /// its owner's oldest unpaid quotas.
+    pub fn auto_allocate(&mut self, ui: &AppWindow, tx_id: i32) {
+        let one = (tx_id >= 0).then_some(i64::from(tx_id));
+        let intent = match one {
+            Some(id) => format!("assign transaction #{id} to the oldest unpaid quotas"),
+            None => "assign every identified payment to the oldest unpaid quotas".to_owned(),
+        };
+        let result = std::cell::Cell::new(finance::AutoAllocated::default());
+        self.keep_dialog = one.is_some();
+        let ok = self.mutate(
+            ui,
+            "finance.payment.auto_allocate",
+            &intent,
+            "Pagamentos associados.",
+            |conn, actor, _| {
+                let done = finance::auto_allocate(conn, actor, one)?;
+                result.set(done);
+                Ok(done)
+            },
+            |done| {
+                format!(
+                    "assigned {} to {} quotas from {} movements, oldest due date first",
+                    money(done.amount),
+                    done.charges,
+                    done.movements
+                )
+            },
+        );
+        if ok {
+            let done = result.get();
+            let text = if done.movements == 0 {
+                "Nada para associar: os pagamentos identificados já estão todos associados."
+                    .to_owned()
+            } else {
+                format!(
+                    "{} associados a {} {}.",
+                    money(done.amount),
+                    done.charges,
+                    if done.charges == 1 { "quota" } else { "quotas" }
+                )
+            };
+            self.notice(ui, "success", &text);
+        }
+        if let Some(id) = one {
+            self.after_payment_change(ui, ok, id);
+        }
+    }
+
     pub fn unallocate(&mut self, ui: &AppWindow, payment_id: i32) {
         let payment_id = i64::from(payment_id);
         let Some(tx_id) = self.pay.as_ref().map(|p| p.tx_id) else {
@@ -902,6 +1215,7 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(on_pay_pick_charge, |c, ui, i| c.pay_pick_charge(&ui, i));
     on!(on_allocate, |c, ui, id, charge, amount, remember| c
         .allocate(&ui, id, charge, amount.as_str(), remember));
+    on!(on_auto_allocate, |c, ui, id| c.auto_allocate(&ui, id));
     on!(on_unallocate, |c, ui, id| c.unallocate(&ui, id));
     on!(on_identify, |c, ui, id, account, remember| c
         .identify(&ui, id, account, remember));
@@ -927,6 +1241,24 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(on_open_tag_remove, |c, ui, id| c.open_tag_remove(&ui, id));
     on!(on_confirm_tag_remove, |c, ui, id| c
         .confirm_tag_remove(&ui, id));
+    on!(on_open_budget_line, |c, ui, id| c.open_budget_line(&ui, id));
+    on!(on_save_budget_line, |c, ui, id, provider, label, amount| c
+        .save_budget_line(
+            &ui,
+            id,
+            provider,
+            label.as_str(),
+            amount.as_str()
+        ));
+    on!(on_delete_budget_line, |c, ui, id| c
+        .delete_budget_line(&ui, id));
+    on!(on_open_budget_fund, |c, ui| c.open_budget_fund(&ui));
+    on!(on_save_budget_fund, |c, ui, amount| c
+        .save_budget_fund(&ui, amount.as_str()));
+    on!(on_copy_budget, |c, ui| c.copy_budget(&ui));
+    on!(on_open_budget_emit, |c, ui| c.open_budget_emit(&ui));
+    on!(on_emit_budget, |c, ui, name, due, instalments| c
+        .emit_budget(&ui, name.as_str(), due.as_str(), instalments));
     on!(on_open_report, |c, ui| c.open_report(&ui));
     on!(on_copy_report, |c, ui| c.copy_report(&ui));
     on!(on_export_report, |c, ui| c.export_report(&ui));

@@ -1,7 +1,8 @@
 //! What each residency screen shows, as plain data. Pure functions of the directory, the search
 //! text and "today": no Slint types here, so it is all unit-testable.
 
-use condo_core::locale::{date, initials};
+use condo_core::balances::AccountBalance;
+use condo_core::locale::{date, initials, money};
 use condo_core::occupancy::UnitRole;
 use condo_core::tags::normalize_name;
 pub mod announcements;
@@ -25,7 +26,7 @@ pub struct UnitView {
     pub resident: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RelationView {
     pub id: i64,
     pub person_id: i64,
@@ -39,6 +40,41 @@ pub struct RelationView {
     pub active: bool,
     pub email: String,
     pub phone: String,
+    /// An owner's quotas, when any were charged to them for this unit.
+    pub balance: Option<BalanceView>,
+}
+
+/// What an owner has been charged and how much of it is settled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BalanceView {
+    /// "3 de 12 quotas pagas".
+    pub quotas: String,
+    pub charged: String,
+    pub paid: String,
+    pub outstanding: String,
+    /// Share of what was charged that is paid, 0 to 1.
+    pub progress: f32,
+    /// Something is still unpaid.
+    pub owing: bool,
+    /// Something is overdue.
+    pub overdue: bool,
+}
+
+pub fn balance_view(account: &AccountBalance) -> Option<BalanceView> {
+    let noun = if account.quotas == 1 {
+        "quota paga"
+    } else {
+        "quotas pagas"
+    };
+    Some(BalanceView {
+        quotas: format!("{} de {} {noun}", account.quotas_paid, account.quotas),
+        charged: money(account.charged),
+        paid: money(account.paid),
+        outstanding: money(account.outstanding),
+        progress: account.progress()?,
+        owing: account.outstanding > 0,
+        overdue: account.overdue > 0,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +141,7 @@ pub fn relation_view(r: &Relationship) -> RelationView {
         active: r.end_date.is_none(),
         email: r.email.clone().unwrap_or_default(),
         phone: r.phone.clone().unwrap_or_default(),
+        balance: None,
     }
 }
 
@@ -226,7 +263,7 @@ pub fn units_page(dir: &Directory, query: &str) -> UnitsPage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeoplePage {
     pub subtitle: String,
     pub rows: Vec<RelationView>,
@@ -241,7 +278,15 @@ pub struct PeoplePage {
 }
 
 /// One tab of the people page: the owners, or the residents, active or past.
-pub fn people_page(dir: &Directory, query: &str, history: bool, role: UnitRole) -> PeoplePage {
+///
+/// An owner's row also shows their quotas, taken from `accounts` (one per owner and unit).
+pub fn people_page(
+    dir: &Directory,
+    accounts: &[AccountBalance],
+    query: &str,
+    history: bool,
+    role: UnitRole,
+) -> PeoplePage {
     let active_of = |role: UnitRole| {
         dir.relationships
             .iter()
@@ -263,7 +308,17 @@ pub fn people_page(dir: &Directory, query: &str, history: bool, role: UnitRole) 
                 ),
             )
         })
-        .map(relation_view)
+        .map(|r| RelationView {
+            balance: (r.role == UnitRole::Owner)
+                .then(|| {
+                    accounts
+                        .iter()
+                        .find(|a| a.owner_id == r.person_id && a.unit_id == r.unit_id)
+                        .and_then(balance_view)
+                })
+                .flatten(),
+            ..relation_view(r)
+        })
         .collect();
     let searching = !normalize_name(query).is_empty();
     let (noun, none_yet) = match role {
@@ -562,9 +617,49 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_row_shows_their_quotas_and_how_much_is_settled() {
+        let dir = directory();
+        let account = |owner_id, unit_id, charged, paid, overdue| AccountBalance {
+            owner_id,
+            unit_id,
+            name: String::new(),
+            unit_label: String::new(),
+            quotas: 4,
+            quotas_paid: 1,
+            charged,
+            paid,
+            outstanding: charged - paid,
+            overdue,
+        };
+        // Maria (unit 1) paid a quarter of 400 €, with 300 € overdue. Rui (unit 2) was never
+        // charged. Álvaro, who sold unit 1, keeps his own account: it shows on his old row only.
+        let accounts = [
+            account(1, 1, 40_000, 10_000, 30_000),
+            account(3, 1, 500, 0, 0),
+        ];
+        let page = people_page(&dir, &accounts, "", false, UnitRole::Owner);
+        let by = |name: &str| page.rows.iter().find(|r| r.name == name).unwrap();
+
+        let maria = by("Maria Silva").balance.clone().unwrap();
+        assert_eq!(maria.progress, 0.25);
+        assert!(maria.overdue);
+        assert_eq!(maria.quotas, "1 de 4 quotas pagas");
+        assert_eq!(maria.charged, money(40_000));
+        assert_eq!(maria.outstanding, money(30_000));
+        assert_eq!(by("Rui Carvalho").balance, None);
+
+        let old = people_page(&dir, &accounts, "", true, UnitRole::Owner);
+        assert_eq!(old.rows[0].balance.as_ref().unwrap().progress, 0.0);
+        assert!(!old.rows[0].balance.as_ref().unwrap().overdue);
+
+        let residents = people_page(&dir, &accounts, "", false, UnitRole::Resident);
+        assert!(residents.rows.iter().all(|r| r.balance.is_none()));
+    }
+
+    #[test]
     fn people_split_into_owner_and_resident_tabs_with_history() {
         let dir = directory();
-        let owners = people_page(&dir, "", false, UnitRole::Owner);
+        let owners = people_page(&dir, &[], "", false, UnitRole::Owner);
         assert_eq!(
             (owners.active_count, owners.history_count),
             (2, 1),
@@ -584,7 +679,7 @@ mod tests {
         );
         assert_eq!(owners.subtitle, "2 proprietários ativos");
 
-        let residents = people_page(&dir, "", false, UnitRole::Resident);
+        let residents = people_page(&dir, &[], "", false, UnitRole::Resident);
         assert_eq!((residents.active_count, residents.history_count), (2, 0));
         assert_eq!(
             residents
@@ -595,7 +690,7 @@ mod tests {
             [("Pedro Costa", "Residente"), ("Pedro Costa", "Residente")]
         );
 
-        let history = people_page(&dir, "", true, UnitRole::Owner);
+        let history = people_page(&dir, &[], "", true, UnitRole::Owner);
         assert_eq!(history.rows.len(), 1);
         assert_eq!(
             (
@@ -607,7 +702,7 @@ mod tests {
         );
         assert_eq!(history.rows[0].role, "Proprietário");
         assert_eq!(history.rows[0].contact, "Sem contacto");
-        assert!(people_page(&dir, "", true, UnitRole::Resident)
+        assert!(people_page(&dir, &[], "", true, UnitRole::Resident)
             .rows
             .is_empty());
     }
@@ -617,7 +712,7 @@ mod tests {
         let mut dir = directory();
         dir.relationships[2].email = Some("maria@example.test".into());
         let names = |q, h, role| {
-            people_page(&dir, q, h, role)
+            people_page(&dir, &[], q, h, role)
                 .rows
                 .into_iter()
                 .map(|r| r.name)
@@ -635,22 +730,22 @@ mod tests {
             names("maria", false, UnitRole::Resident),
             Vec::<String>::new()
         );
-        let page = people_page(&dir, "zzz", true, owner);
+        let page = people_page(&dir, &[], "zzz", true, owner);
         assert_eq!(page.empty_title, "Nenhuma pessoa encontrada.");
         let nobody = Directory {
             relationships: vec![],
             ..dir.clone()
         };
         assert_eq!(
-            people_page(&nobody, "", true, owner).empty_title,
+            people_page(&nobody, &[], "", true, owner).empty_title,
             "Sem saídas registadas."
         );
         assert_eq!(
-            people_page(&nobody, "", false, owner).empty_title,
+            people_page(&nobody, &[], "", false, owner).empty_title,
             "Ainda não existem proprietários registados."
         );
         assert_eq!(
-            people_page(&nobody, "", false, UnitRole::Resident).empty_title,
+            people_page(&nobody, &[], "", false, UnitRole::Resident).empty_title,
             "Ainda não existem residentes registados."
         );
     }

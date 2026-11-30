@@ -7,6 +7,7 @@
 pub mod announcements;
 pub mod audit_events;
 pub mod auth;
+pub mod budget;
 pub mod demo;
 pub mod email_queue;
 pub mod error;
@@ -32,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_app_settings.sql"),
     include_str!("../migrations/0003_owner_and_resident.sql"),
     include_str!("../migrations/0004_providers.sql"),
+    include_str!("../migrations/0005_budget.sql"),
 ];
 
 /// The schema version this build creates and understands.
