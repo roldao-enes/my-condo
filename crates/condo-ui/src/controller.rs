@@ -74,6 +74,8 @@ pub struct Controller {
     ann_open: Option<i64>,
     ann_unit_ids: Vec<i64>,
     queue_unit: Option<i64>,
+    /// Set while the announcement dialog is writing an email to one person.
+    email_person: Option<i64>,
     mail: std::sync::Arc<dyn MailRun>,
     sending: Option<announcements::Sending>,
     mail_test: Option<announcements::TestingMail>,
@@ -207,6 +209,7 @@ impl Controller {
             ann_open: None,
             ann_unit_ids: vec![],
             queue_unit: None,
+            email_person: None,
             mail: std::sync::Arc::new(SmtpRun),
             sending: None,
             mail_test: None,

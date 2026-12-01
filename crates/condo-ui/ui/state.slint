@@ -471,6 +471,10 @@ export global Backend {
     in property <bool> ann-sending;
     callback open-announcement(int);
     callback open-new-announcement();
+    // person id: opens the same dialog, addressed to that one person
+    callback open-email-person(int);
+    // Who the new-announcement dialog is addressed to; empty for a regular announcement.
+    in property <string> email-person-name;
     callback create-announcement(string, string);
     // Ready-made texts for the new-announcement dialog. Index 0 is "no template" (empty text);
     // 1.. match `template-names`.
