@@ -133,10 +133,32 @@ impl Controller {
     }
 
     pub fn open_new_announcement(&mut self, ui: &AppWindow) {
+        self.email_person = None;
+        ui.global::<Backend>().set_email_person_name("".into());
+        self.open_dialog(ui, "new-announcement");
+    }
+
+    /// Opens the announcement dialog to write an email to one person.
+    pub fn open_email_person(&mut self, ui: &AppWindow, person_id: i32) {
+        let Some(person) = self
+            .directory
+            .people
+            .iter()
+            .find(|p| p.id == i64::from(person_id))
+        else {
+            return;
+        };
+        self.email_person = Some(i64::from(person_id));
+        ui.global::<Backend>()
+            .set_email_person_name(person.name.clone().into());
         self.open_dialog(ui, "new-announcement");
     }
 
     pub fn create_announcement(&mut self, ui: &AppWindow, subject: &str, body: &str) {
+        if let Some(person) = self.email_person {
+            self.email_to_person(ui, person, subject, body);
+            return;
+        }
         let created = Rc::new(Cell::new(0_i64));
         let note = format!("created announcement {}", quote(subject, 200));
         let seen = created.clone();
@@ -156,6 +178,40 @@ impl Controller {
         );
         if ok {
             self.show_announcement(ui, created.get() as i32);
+        }
+    }
+
+    /// Creates an announcement and queues it for one person only, then starts sending.
+    fn email_to_person(&mut self, ui: &AppWindow, person: i64, subject: &str, body: &str) {
+        let note = format!("emailed person #{person}: {}", quote(subject, 200));
+        let ok = self.mutate(
+            ui,
+            "mail.announcement.person",
+            &format!("email person #{person}: {}", quote(subject, 200)),
+            "",
+            {
+                let (subject, body) = (subject.to_owned(), body.to_owned());
+                move |conn, actor, _| {
+                    let id = announcements::create_draft(conn, actor, &subject, &body)?;
+                    announcements::queue_for_person(conn, actor, id, person)
+                }
+            },
+            move |_| note,
+        );
+        if !ok {
+            return;
+        }
+        self.email_person = None;
+        ui.global::<Backend>().set_email_person_name("".into());
+        if self.smtp_configured() {
+            self.start_send(ui, false);
+            self.notice(ui, "success", "Email em fila. O envio começou.");
+        } else {
+            self.notice(
+                ui,
+                "success",
+                "Email em fila. Configure o email em Definições para o enviar.",
+            );
         }
     }
 
@@ -380,6 +436,8 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) -> Vec<Timer
     }
     on!(on_open_announcement, |c, ui, id| c
         .open_announcement(&ui, id));
+    on!(on_open_email_person, |c, ui, id| c
+        .open_email_person(&ui, id));
     on!(on_open_new_announcement, |c, ui| c
         .open_new_announcement(&ui));
     on!(on_create_announcement, |c, ui, subject, body| c

@@ -267,3 +267,43 @@ fn list_counts_delivery_states_newest_first() {
     assert_eq!((list[0].total, list[0].sent, list[0].failed), (0, 0, 0));
     assert_eq!((list[1].total, list[1].sent, list[1].failed), (1, 1, 0));
 }
+
+#[test]
+fn can_be_queued_for_one_person_only() {
+    let (mut conn, actor, a, b) = setup();
+    let ana = place(
+        &mut conn,
+        actor,
+        a,
+        "Ana",
+        Some("ana@example.test"),
+        UnitRole::Owner,
+    );
+    place(
+        &mut conn,
+        actor,
+        b,
+        "Rui",
+        Some("rui@example.test"),
+        UnitRole::Owner,
+    );
+    let no_email = place(&mut conn, actor, b, "Sem", None, UnitRole::Resident);
+
+    let id = announcements::create_draft(&mut conn, actor, "Olá", "Corpo").unwrap();
+    assert!(matches!(
+        announcements::queue_for_person(&mut conn, actor, id, no_email),
+        Err(ServiceError::Rejected(_))
+    ));
+    assert_eq!(
+        announcements::queue_for_person(&mut conn, actor, id, ana).unwrap(),
+        1
+    );
+    assert_eq!(
+        jobs(&conn, id),
+        vec![("ana@example.test".into(), "1A".into(), "pending".into())]
+    );
+    assert!(matches!(
+        announcements::queue_for_person(&mut conn, actor, id, ana),
+        Err(ServiceError::Conflict(_))
+    ));
+}

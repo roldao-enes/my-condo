@@ -788,6 +788,16 @@ export component PeoplePage inherits VerticalLayout {
                         }
                     }
 
+                    if rel.email != "": IconButton {
+                        x: row.width - (rel.active ? 132px : 92px);
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.mail;
+                        label: "Enviar email a " + rel.name;
+                        clicked => {
+                            Backend.open-email-person(rel.person-id);
+                        }
+                    }
+
                     IconButton {
                         x: row.width - (rel.active ? 92px : 52px);
                         y: (parent.height - self.height) / 2;

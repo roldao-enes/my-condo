@@ -365,7 +365,7 @@ export component AnnouncementPage inherits VerticalLayout {
 }
 
 export component NewAnnouncementDialog inherits Modal {
-    title: "Novo comunicado";
+    title: Backend.email-person-name != "" ? "Email para " + Backend.email-person-name : "Novo comunicado";
     card-width: 560px;
     close => {
         Backend.close-dialog();
@@ -412,7 +412,7 @@ export component NewAnnouncementDialog inherits Modal {
         text: Backend.form-error;
     }
     FormActions {
-        submit-text: "Criar rascunho";
+        submit-text: Backend.email-person-name != "" ? "Enviar email" : "Criar rascunho";
         submit => {
             Backend.create-announcement(subject.text, message.text);
         }

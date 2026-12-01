@@ -150,6 +150,89 @@ pub fn queue(
     Ok(recipients.len())
 }
 
+/// Queues a draft for one person only (their own email, whatever their role). Returns the
+/// number queued (always 1). Fails when the person has no valid email.
+pub fn queue_for_person(
+    conn: &mut Connection,
+    actor_id: i64,
+    announcement_id: i64,
+    person_id: i64,
+) -> ServiceResult<usize> {
+    let tx = write_tx(conn)?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM announcements WHERE id = ?1",
+            [announcement_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None => return Err(ServiceError::NotFound("Comunicado não encontrado.".into())),
+        Some("draft") => {}
+        Some(_) => {
+            return Err(ServiceError::Conflict(
+                "Este comunicado já foi colocado em fila.".into(),
+            ))
+        }
+    }
+    let person: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT name, email FROM people WHERE id = ?1",
+            [person_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((name, email)) = person else {
+        return Err(ServiceError::NotFound("Pessoa não encontrada.".into()));
+    };
+    let unit_labels: Vec<String> = tx
+        .prepare(
+            "SELECT u.label FROM occupancies o JOIN units u ON u.id = o.unit_id
+              WHERE o.person_id = ?1 AND o.end_date IS NULL",
+        )?
+        .query_map([person_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let row = RecipientRow {
+        person_id,
+        name,
+        email,
+        unit_label: String::new(),
+    };
+    let Some(recipient) = build_recipients(&[row]).into_iter().next() else {
+        return Err(ServiceError::Rejected(
+            "Esta pessoa não tem um email válido.".into(),
+        ));
+    };
+    tx.execute(
+        "INSERT INTO email_jobs
+           (announcement_id, person_id, recipient_name, recipient_email, unit_labels)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            announcement_id,
+            recipient.person_id,
+            recipient.name,
+            recipient.email,
+            unit_labels.join(", ")
+        ],
+    )?;
+    tx.execute(
+        "UPDATE announcements
+            SET status = 'queued', queued_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE id = ?1",
+        [announcement_id],
+    )?;
+    audit_events::record(
+        &tx,
+        actor_id,
+        "announcement.queued",
+        "announcement",
+        announcement_id,
+        Some(&json!({ "recipients": 1, "personId": person_id })),
+    )?;
+    tx.commit()?;
+    Ok(1)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnouncementSummary {
     pub id: i64,
