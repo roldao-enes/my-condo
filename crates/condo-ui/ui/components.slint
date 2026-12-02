@@ -2,6 +2,17 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
+// Read-only text the user can select with the mouse and copy (Cmd/Ctrl+C). Use for content, not for control labels.
+export component SelectableText inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.text;
+    selection-background-color: Theme.green-soft;
+    selection-foreground-color: Theme.text;
+    accessible-role: text;
+}
+
 export component Icon inherits Image {
     in property <length> size: 18px;
     in property <color> tint: Theme.text;

@@ -2,20 +2,20 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend } from "state.slint";
-import { Skeleton, AppButton, TextField, Card, Modal, Segmented, FormActions, InlineError, PageHeading, Checkbox } from "components.slint";
+import { Skeleton, AppButton, TextField, Card, Modal, Segmented, FormActions, InlineError, PageHeading, Checkbox, SelectableText } from "components.slint";
 
 component SectionTitle inherits VerticalLayout {
     in property <string> title;
     in property <string> text;
     spacing: 4px;
-    Text {
+    SelectableText {
         text: root.title;
         font-size: 18px;
         font-weight: 600;
         color: Theme.text;
     }
 
-    Text {
+    SelectableText {
         text: root.text;
         font-size: 14px;
         color: Theme.muted;
@@ -133,7 +133,7 @@ export component SettingsPage inherits VerticalLayout {
                         text: Backend.smtp-from;
                     }
 
-                    Text {
+                    SelectableText {
                         text: "A palavra-passe fica guardada na base de dados e, por isso, também nas cópias de segurança. Guarde-as num local privado.";
                         font-size: 13px;
                         color: Theme.muted;
@@ -207,7 +207,7 @@ export component SettingsPage inherits VerticalLayout {
                                 accessible-role: text;
                                 accessible-label: Backend.update-status;
                             }
-                            if !Backend.update-checking: Text {
+                            if !Backend.update-checking: SelectableText {
                                 text: Backend.update-status;
                                 font-size: 13px;
                                 color: Theme.muted;
@@ -227,14 +227,14 @@ export component SettingsPage inherits VerticalLayout {
                         text: "Todos os dados estão num único ficheiro neste computador. Guarde cópias com regularidade, de preferência noutro disco.";
                     }
 
-                    Text {
+                    SelectableText {
                         text: "Se copiar a pasta de dados por si, feche primeiro a aplicação (ou copie os ficheiros condo.db, condo.db-wal e condo.db-shm em conjunto). «Guardar cópia de segurança» é sempre seguro.";
                         font-size: 13px;
                         color: Theme.muted;
                         wrap: word-wrap;
                     }
 
-                    Text {
+                    SelectableText {
                         text: "Pasta de dados: " + Backend.data-dir;
                         font-size: 13px;
                         color: Theme.muted;
@@ -324,14 +324,14 @@ export component RestoreDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.restore-summary;
         font-size: 14px;
         color: Theme.text;
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: "Os dados atuais serão substituídos. Antes disso, é guardada uma cópia dos dados atuais na pasta de cópias da aplicação. Terá de iniciar sessão outra vez.";
         font-size: 14px;
         color: Theme.muted;
@@ -358,14 +358,14 @@ export component ImportDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.import-summary;
         font-size: 14px;
         color: Theme.text;
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: "TODOS os dados atuais serão substituídos (incluindo as contas de utilizador, as definições de email e os anos que não escolheu). Antes disso, é guardada uma cópia dos dados atuais na pasta de cópias da aplicação. Terá de iniciar sessão outra vez.";
         font-size: 14px;
         color: Theme.muted;

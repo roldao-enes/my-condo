@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend, TxRow } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Icon, IconButton, AppButton, TextField, SelectField, Badge, Card, Modal, SearchBox, EmptyState, FormActions, InlineError, PageHeading, Checkbox, Tabs, ProgressBar } from "components.slint";
+import { Icon, IconButton, AppButton, TextField, SelectField, Badge, Card, Modal, SearchBox, EmptyState, FormActions, InlineError, PageHeading, Checkbox, Tabs, ProgressBar, SelectableText } from "components.slint";
 
 // One table cell, placed by fractions of the row's width so header and rows line up.
 export component Cell inherits Text {
@@ -86,7 +86,7 @@ component MiniStat inherits Card {
             overflow: elide;
         }
 
-        Text {
+        SelectableText {
             text: root.value;
             font-size: 24px;
             font-weight: 600;
@@ -107,7 +107,7 @@ component SectionTitle inherits HorizontalLayout {
     in property <string> count;
     spacing: 8px;
     padding-left: 4px;
-    Text {
+    SelectableText {
         text: root.title;
         font-size: 17px;
         font-weight: 600;
@@ -115,7 +115,7 @@ component SectionTitle inherits HorizontalLayout {
         vertical-alignment: center;
     }
 
-    Text {
+    SelectableText {
         text: root.count;
         font-size: 14px;
         color: Theme.muted;
@@ -186,7 +186,7 @@ export component FinancesPage inherits VerticalLayout {
             spacing: 8px;
             VerticalLayout {
                 alignment: center;
-                Text {
+                SelectableText {
                     text: item.label;
                     font-size: 13px;
                     color: Theme.muted;
@@ -195,7 +195,7 @@ export component FinancesPage inherits VerticalLayout {
 
             VerticalLayout {
                 alignment: center;
-                Text {
+                SelectableText {
                     text: item.amount;
                     font-size: 14px;
                     font-weight: 600;
@@ -349,13 +349,13 @@ export component FinancesPage inherits VerticalLayout {
                         VerticalLayout {
                             alignment: center;
                             padding-left: 24px;
-                            Text {
+                            SelectableText {
                                 text: tx.date;
                                 font-size: 14px;
                                 color: Theme.text;
                             }
 
-                            Text {
+                            SelectableText {
                                 text: tx.value-date;
                                 font-size: 12px;
                                 color: Theme.muted;
@@ -732,7 +732,7 @@ export component FinancesPage inherits VerticalLayout {
                     Backend.copy-budget();
                 }
             }
-            if Backend.fin-budget-emitted != "": Text {
+            if Backend.fin-budget-emitted != "": SelectableText {
                 text: "Quotas emitidas em " + Backend.fin-budget-emitted;
                 font-size: 13px;
                 color: Theme.green-text;
@@ -1083,7 +1083,7 @@ export component ClassifyDialog inherits Modal {
 
     VerticalLayout {
         spacing: 2px;
-        Text {
+        SelectableText {
             text: Backend.classify-target.description;
             font-size: 15px;
             font-weight: 600;
@@ -1091,7 +1091,7 @@ export component ClassifyDialog inherits Modal {
             wrap: word-wrap;
         }
 
-        Text {
+        SelectableText {
             text: Backend.classify-target.date + " · " + Backend.classify-target.amount;
             font-size: 13px;
             color: Theme.muted;
@@ -1109,7 +1109,7 @@ export component ClassifyDialog inherits Modal {
         checked: true;
     }
 
-    Text {
+    SelectableText {
         text: "Com «Memorizar nome», as próximas importações classificam esta despesa automaticamente.";
         font-size: 13px;
         color: Theme.muted;
@@ -1148,7 +1148,7 @@ export component PaymentDialog inherits Modal {
 
     VerticalLayout {
         spacing: 2px;
-        Text {
+        SelectableText {
             text: Backend.pay-target.description;
             font-size: 15px;
             font-weight: 600;
@@ -1156,13 +1156,13 @@ export component PaymentDialog inherits Modal {
             wrap: word-wrap;
         }
 
-        Text {
+        SelectableText {
             text: Backend.pay-target.date + " · " + Backend.pay-target.amount;
             font-size: 13px;
             color: Theme.muted;
         }
 
-        Text {
+        SelectableText {
             text: "Por associar: " + Backend.pay-available;
             font-size: 13px;
             color: Theme.muted;
@@ -1359,7 +1359,7 @@ export component TagRemoveDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.tag-remove-name;
         font-size: 15px;
         font-weight: 600;
@@ -1367,7 +1367,7 @@ export component TagRemoveDialog inherits Modal {
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: "Os movimentos que já foram classificados com esta etiqueta mantêm a classificação.";
         font-size: 14px;
         color: Theme.muted;
@@ -1395,7 +1395,7 @@ export component ReportDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.report-heading;
         font-size: 15px;
         font-weight: 600;
@@ -1403,7 +1403,7 @@ export component ReportDialog inherits Modal {
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: Backend.report-scope;
         font-size: 13px;
         color: Theme.muted;
@@ -1418,14 +1418,14 @@ export component ReportDialog inherits Modal {
             padding-right: 8px;
             for section in Backend.report-sections: VerticalLayout {
                 spacing: 4px;
-                Text {
+                SelectableText {
                     text: section.title;
                     font-size: 14px;
                     font-weight: 600;
                     color: Theme.text;
                 }
 
-                Text {
+                SelectableText {
                     text: section.body;
                     font-size: 13px;
                     color: Theme.muted;
@@ -1511,7 +1511,7 @@ export component BudgetFundDialog inherits Modal {
         amount.focus-field();
     }
 
-    Text {
+    SelectableText {
         text: "Montante a reservar este ano para o fundo. É somado às despesas e dividido em partes iguais pelos proprietários.";
         font-size: 13px;
         color: Theme.muted;
@@ -1553,7 +1553,7 @@ export component BudgetEmitDialog inherits Modal {
         Backend.emit-budget(name.text, due.text, instalments.current-index);
     }
 
-    Text {
+    SelectableText {
         text: "Cada proprietário recebe uma quota com a sua parte igual do orçamento (" + Backend.budget-emit-summary + "). Só pode emitir as quotas de um orçamento uma vez.";
         font-size: 13px;
         color: Theme.muted;

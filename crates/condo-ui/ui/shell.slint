@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend } from "state.slint";
-import { Icon, IconButton, Avatar, NavItem, Notice, AppButton, SelectField } from "components.slint";
+import { Icon, IconButton, Avatar, NavItem, Notice, AppButton, SelectField, SelectableText } from "components.slint";
 
 // Sidebar + top bar around whichever page is shown.
 export component Shell inherits Rectangle {
@@ -53,14 +53,14 @@ export component Shell inherits Rectangle {
                         HorizontalLayout {
                             spacing: 0px;
                             alignment: start;
-                            Text {
+                            SelectableText {
                                 text: "meu";
                                 font-size: 18px;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
 
-                            Text {
+                            SelectableText {
                                 text: "condomínio";
                                 font-size: 18px;
                                 font-weight: 300;
@@ -68,7 +68,7 @@ export component Shell inherits Rectangle {
                             }
                         }
 
-                        Text {
+                        SelectableText {
                             text: "ESPAÇO DE GESTÃO";
                             font-size: 10px;
                             font-weight: 600;
@@ -77,7 +77,7 @@ export component Shell inherits Rectangle {
                     }
                 }
 
-                Text {
+                SelectableText {
                     text: "PRINCIPAL";
                     font-size: 11px;
                     font-weight: 700;
@@ -176,7 +176,7 @@ export component Shell inherits Rectangle {
                             overflow: elide;
                         }
 
-                        Text {
+                        SelectableText {
                             text: "Administrador";
                             font-size: 12px;
                             color: Theme.muted;
@@ -210,7 +210,7 @@ export component Shell inherits Rectangle {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        Text {
+                        SelectableText {
                             text: "O meu condomínio  /  " + Backend.page-label;
                             font-size: 14px;
                             color: Theme.muted;
@@ -270,7 +270,7 @@ export component Shell inherits Rectangle {
                             }
                         }
 
-                        Text {
+                        SelectableText {
                             text: Backend.update-text;
                             color: Theme.text;
                             font-size: 14px;
