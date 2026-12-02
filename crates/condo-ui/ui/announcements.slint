@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Skeleton, AppButton, TextField, TextArea, SelectField, Badge, Card, Modal, EmptyState, FormActions, InlineError, PageHeading } from "components.slint";
+import { Skeleton, AppButton, TextField, TextArea, SelectField, Badge, Card, Modal, EmptyState, FormActions, InlineError, PageHeading, SelectableText } from "components.slint";
 import { Cell, HeadRow, RowLine } from "finances.slint";
 
 export component AnnouncementsPage inherits VerticalLayout {
@@ -165,7 +165,7 @@ export component AnnouncementPage inherits VerticalLayout {
         height: min(message.preferred-height + 32px, 170px);
         ScrollView {
             content-height: message.preferred-height + 32px;
-            message := Text {
+            message := SelectableText {
                 x: 16px;
                 y: 16px;
                 width: parent.width - 32px;
@@ -209,21 +209,21 @@ export component AnnouncementPage inherits VerticalLayout {
             spacing: 8px;
             padding-left: 4px;
             alignment: start;
-            Text {
+            SelectableText {
                 text: "Destinatários";
                 font-size: 17px;
                 font-weight: 600;
                 color: Theme.text;
             }
 
-            Text {
+            SelectableText {
                 text: Backend.ann-jobs.length;
                 font-size: 14px;
                 color: Theme.muted;
             }
         }
 
-        Text {
+        SelectableText {
             text: "O envio é automático enquanto a aplicação estiver aberta. «Enviar agora» tenta de imediato.";
             font-size: 13px;
             color: Theme.muted;
@@ -401,7 +401,7 @@ export component NewAnnouncementDialog inherits Modal {
         area-height: 220px;
     }
 
-    if subject.text + message.text != "" && Backend.template-placeholders(subject.text + message.text) != "": Text {
+    if subject.text + message.text != "" && Backend.template-placeholders(subject.text + message.text) != "": SelectableText {
         text: "Por preencher: " + Backend.template-placeholders(subject.text + message.text);
         font-size: 13px;
         color: Theme.muted;
@@ -428,7 +428,7 @@ export component QueueConfirmDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.queue-target-text;
         font-size: 15px;
         font-weight: 600;
@@ -436,7 +436,7 @@ export component QueueConfirmDialog inherits Modal {
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: "Os destinatários são fixados agora e a mensagem fica em fila para envio. Continuar?";
         font-size: 14px;
         color: Theme.muted;

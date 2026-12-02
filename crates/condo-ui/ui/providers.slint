@@ -2,14 +2,14 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend } from "state.slint";
 import { ScrollView } from "std-widgets.slint";
-import { AppButton, IconButton, TextField, TextArea, SelectField, Badge, Card, Modal, EmptyState, FormActions, InlineError, PageHeading } from "components.slint";
+import { AppButton, IconButton, TextField, TextArea, SelectField, Badge, Card, Modal, EmptyState, FormActions, InlineError, PageHeading, SelectableText } from "components.slint";
 
 // One line of a provider's details: a small label and its value. Hidden when there is no value.
 component Detail inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
     spacing: 10px;
-    Text {
+    SelectableText {
         text: root.label;
         font-size: 13px;
         color: Theme.muted;
@@ -17,7 +17,7 @@ component Detail inherits HorizontalLayout {
         vertical-alignment: top;
     }
 
-    Text {
+    SelectableText {
         text: root.value;
         font-size: 14px;
         color: Theme.text;
@@ -50,7 +50,7 @@ component NameRow inherits Rectangle {
             horizontal-stretch: 1;
         }
 
-        Text {
+        SelectableText {
             text: root.matching + " · " + root.category;
             font-size: 13px;
             color: Theme.muted;
@@ -188,7 +188,7 @@ export component ProvidersPage inherits VerticalLayout {
 
                     HorizontalLayout {
                         spacing: 10px;
-                        Text {
+                        SelectableText {
                             text: "Nomes no extrato";
                             font-size: 13px;
                             font-weight: 600;
@@ -207,7 +207,7 @@ export component ProvidersPage inherits VerticalLayout {
                         }
                     }
 
-                    if provider.tags.length == 0: Text {
+                    if provider.tags.length == 0: SelectableText {
                         text: "Ainda sem nomes. Sem eles, os movimentos deste fornecedor não são reconhecidos nos extratos.";
                         font-size: 13px;
                         color: Theme.muted;
@@ -394,7 +394,7 @@ export component ProviderRemoveDialog inherits Modal {
         Backend.close-dialog();
     }
 
-    Text {
+    SelectableText {
         text: Backend.provider-remove-name;
         font-size: 15px;
         font-weight: 600;
@@ -402,7 +402,7 @@ export component ProviderRemoveDialog inherits Modal {
         wrap: word-wrap;
     }
 
-    Text {
+    SelectableText {
         text: Backend.provider-remove-tags > 0 ? "Os nomes no extrato deste fornecedor ficam como etiquetas normais, por isso os movimentos continuam a ser classificados." : "Os contactos e o IBAN deste fornecedor deixam de estar registados.";
         font-size: 14px;
         color: Theme.muted;

@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend } from "state.slint";
-import { Icon, AppButton, TextField, InlineError } from "components.slint";
+import { Icon, AppButton, TextField, InlineError, SelectableText } from "components.slint";
 
 component Brand inherits HorizontalLayout {
     spacing: 12px;
@@ -24,14 +24,14 @@ component Brand inherits HorizontalLayout {
         HorizontalLayout {
             spacing: 0px;
             alignment: start;
-            Text {
+            SelectableText {
                 text: "meu";
                 font-size: 22px;
                 font-weight: 700;
                 color: Theme.text;
             }
 
-            Text {
+            SelectableText {
                 text: "condomínio";
                 font-size: 22px;
                 font-weight: 300;
@@ -64,14 +64,14 @@ component AuthFrame inherits Rectangle {
                 VerticalLayout {
                     width: min(420px, root.width - 80px);
                     spacing: 14px;
-                    Text {
+                    SelectableText {
                         text: root.eyebrow;
                         font-size: 12px;
                         font-weight: 700;
                         color: Theme.green-text;
                     }
 
-                    Text {
+                    SelectableText {
                         text: root.title;
                         font-size: 34px;
                         font-weight: 600;
@@ -79,7 +79,7 @@ component AuthFrame inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    Text {
+                    SelectableText {
                         text: root.subtitle;
                         font-size: 16px;
                         color: Theme.muted;
@@ -94,7 +94,7 @@ component AuthFrame inherits Rectangle {
                 height: 24px;
             }
 
-            Text {
+            SelectableText {
                 text: "Portugal · EUR";
                 font-size: 12px;
                 color: Theme.muted;
@@ -108,14 +108,14 @@ component AuthFrame inherits Rectangle {
                 padding: 48px;
                 alignment: end;
                 spacing: 8px;
-                Text {
+                SelectableText {
                     text: "O NOSSO ESPAÇO COMUM";
                     font-size: 12px;
                     font-weight: 700;
                     color: #b8e0d0;
                 }
 
-                Text {
+                SelectableText {
                     text: "Uma casa.\nUma comunidade.";
                     font-size: 34px;
                     font-weight: 300;
@@ -208,7 +208,7 @@ export component LoginScreen inherits AuthFrame {
             size: 15px;
         }
 
-        Text {
+        SelectableText {
             text: "Acesso reservado à administração";
             font-size: 13px;
             color: Theme.muted;

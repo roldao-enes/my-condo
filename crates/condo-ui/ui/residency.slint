@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend, UnitRow, RelationRow } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Icon, IconButton, AppButton, TextField, SelectField, Avatar, Badge, Card, Modal, SearchBox, Segmented, ProgressBar, EmptyState, FormActions, InlineError, PageHeading, StatTile } from "components.slint";
+import { Icon, IconButton, AppButton, TextField, SelectField, Avatar, Badge, Card, Modal, SearchBox, Segmented, ProgressBar, EmptyState, FormActions, InlineError, PageHeading, StatTile, SelectableText } from "components.slint";
 
 component SectionHeading inherits HorizontalLayout {
     in property <string> title;
@@ -10,7 +10,7 @@ component SectionHeading inherits HorizontalLayout {
     in property <string> link;
     callback link-clicked();
     spacing: 8px;
-    Text {
+    SelectableText {
         text: root.title;
         font-size: 19px;
         font-weight: 600;
@@ -18,7 +18,7 @@ component SectionHeading inherits HorizontalLayout {
         vertical-alignment: center;
     }
 
-    if root.count != "": Text {
+    if root.count != "": SelectableText {
         text: root.count;
         font-size: 14px;
         color: Theme.muted;
@@ -33,7 +33,7 @@ component SectionHeading inherits HorizontalLayout {
         horizontal-stretch: 0;
         VerticalLayout {
             alignment: center;
-            Text {
+            SelectableText {
                 text: root.link;
                 font-size: 14px;
                 font-weight: 600;
@@ -114,7 +114,7 @@ component UnitCard inherits Rectangle {
             overflow: elide;
         }
 
-        Text {
+        SelectableText {
             text: "Piso " + root.unit.floor;
             font-size: 13px;
             color: Theme.muted;
@@ -257,7 +257,7 @@ export component OverviewPage inherits ScrollView {
 
                 VerticalLayout {
                     alignment: center;
-                    Text {
+                    SelectableText {
                         text: "Ainda não existem movimentos.";
                         color: Theme.muted;
                         font-size: 14px;
@@ -311,7 +311,7 @@ export component OverviewPage inherits ScrollView {
 
                         VerticalLayout {
                             alignment: center;
-                            Text {
+                            SelectableText {
                                 text: item.date;
                                 font-size: 13px;
                                 color: Theme.muted;
@@ -369,7 +369,7 @@ export component UnitsPage inherits VerticalLayout {
 
         VerticalLayout {
             alignment: center;
-            Text {
+            SelectableText {
                 text: Backend.units-count-text;
                 font-size: 13px;
                 color: Theme.muted;
@@ -389,7 +389,7 @@ export component UnitsPage inherits VerticalLayout {
             Rectangle {
                 height: 44px;
                 background: Theme.surface-alt;
-                Text {
+                SelectableText {
                     x: 16px;
                     width: parent.width * 0.24;
                     height: parent.height;
@@ -400,7 +400,7 @@ export component UnitsPage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.26;
                     width: parent.width * 0.08;
                     height: parent.height;
@@ -411,7 +411,7 @@ export component UnitsPage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.36;
                     width: parent.width * 0.27;
                     height: parent.height;
@@ -422,7 +422,7 @@ export component UnitsPage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.65;
                     width: parent.width * 0.27;
                     height: parent.height;
@@ -485,7 +485,7 @@ export component UnitsPage inherits VerticalLayout {
                         }
                     }
 
-                    Text {
+                    SelectableText {
                         x: row.width * 0.26;
                         width: row.width * 0.08;
                         height: parent.height;
@@ -614,7 +614,7 @@ export component PeoplePage inherits VerticalLayout {
             Rectangle {
                 height: 44px;
                 background: Theme.surface-alt;
-                Text {
+                SelectableText {
                     x: 16px;
                     width: parent.width * 0.28;
                     height: parent.height;
@@ -625,7 +625,7 @@ export component PeoplePage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.31;
                     width: parent.width * 0.08;
                     height: parent.height;
@@ -636,7 +636,7 @@ export component PeoplePage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.40;
                     width: parent.width * 0.12;
                     height: parent.height;
@@ -647,7 +647,7 @@ export component PeoplePage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                if !Backend.residents-tab: Text {
+                if !Backend.residents-tab: SelectableText {
                     x: parent.width * 0.53;
                     width: parent.width * 0.22;
                     height: parent.height;
@@ -658,7 +658,7 @@ export component PeoplePage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
 
-                Text {
+                SelectableText {
                     x: parent.width * 0.77;
                     width: parent.width * 0.12;
                     height: parent.height;
@@ -726,7 +726,7 @@ export component PeoplePage inherits VerticalLayout {
                         }
                     }
 
-                    Text {
+                    SelectableText {
                         x: row.width * 0.40;
                         width: row.width * 0.12;
                         height: parent.height;
@@ -761,7 +761,7 @@ export component PeoplePage inherits VerticalLayout {
                                 color: rel.overdue ? Theme.danger : Theme.muted;
                                 overflow: elide;
                             }
-                            if !rel.has-balance: Text {
+                            if !rel.has-balance: SelectableText {
                                 text: "Sem quotas";
                                 font-size: 13px;
                                 color: Theme.muted;
@@ -774,13 +774,13 @@ export component PeoplePage inherits VerticalLayout {
                         width: row.width * 0.12;
                         VerticalLayout {
                             alignment: center;
-                            Text {
+                            SelectableText {
                                 text: rel.start;
                                 font-size: 14px;
                                 color: Theme.text;
                             }
 
-                            if rel.end != "": Text {
+                            if rel.end != "": SelectableText {
                                 text: "a " + rel.end;
                                 font-size: 13px;
                                 color: Theme.muted;
@@ -946,7 +946,7 @@ export component OnboardDialog inherits Modal {
         }
     }
 
-    Text {
+    SelectableText {
         text: role.current-index == 0 ? "O proprietário é membro do condomínio: responde pelas quotas e recebe os comunicados. Se a fração já tem proprietário, registe primeiro a saída dele." : "O residente é só indicativo (por exemplo, um arrendatário): não tem quotas nem recebe comunicados. Substitui o residente atual, se houver.";
         font-size: 13px;
         color: Theme.muted;
@@ -1002,14 +1002,14 @@ export component OffboardDialog inherits Modal {
 
         VerticalLayout {
             alignment: center;
-            Text {
+            SelectableText {
                 text: Backend.offboard-target.name;
                 font-size: 16px;
                 font-weight: 600;
                 color: Theme.text;
             }
 
-            Text {
+            SelectableText {
                 text: Backend.offboard-target.unit-label + " · " + Backend.offboard-target.role;
                 font-size: 13px;
                 color: Theme.muted;
@@ -1017,7 +1017,7 @@ export component OffboardDialog inherits Modal {
         }
     }
 
-    Text {
+    SelectableText {
         text: root.owner ? "Uma fração não pode ficar sem proprietário: indique quem fica no lugar de " + Backend.offboard-target.name + ". Os dados e o histórico serão preservados." : "A relação com esta fração será encerrada. Os dados e o histórico serão preservados.";
         font-size: 14px;
         color: Theme.muted;
@@ -1162,7 +1162,7 @@ export component DetailDialog inherits Modal {
 
         VerticalLayout {
             alignment: center;
-            Text {
+            SelectableText {
                 text: "Piso " + Backend.detail-floor;
                 font-size: 15px;
                 color: Theme.text;
@@ -1170,14 +1170,14 @@ export component DetailDialog inherits Modal {
         }
     }
 
-    Text {
+    SelectableText {
         text: "Proprietário, residente e histórico";
         font-size: 16px;
         font-weight: 600;
         color: Theme.text;
     }
 
-    if Backend.detail-rows.length == 0: Text {
+    if Backend.detail-rows.length == 0: SelectableText {
         text: "Sem proprietário nem residente registados.";
         font-size: 14px;
         color: Theme.muted;
