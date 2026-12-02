@@ -1188,25 +1188,35 @@ export component SectionHeading inherits HorizontalLayout {
         horizontal-stretch: 1;
     }
 
-    if root.link != "": HorizontalLayout {
-        spacing: 6px;
+    // The click area is a sibling of the layout, not a child of it: inside a layout it would be
+    // sized as one more item instead of covering the text and the arrow.
+    if root.link != "": Rectangle {
         horizontal-stretch: 0;
-        VerticalLayout {
-            alignment: center;
-            SelectableText {
-                text: root.link;
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.green-text;
-            }
+        width: link-content.preferred-width;
+        accessible-role: button;
+        accessible-label: root.link;
+        accessible-action-default => {
+            root.link-clicked();
         }
+        link-content := HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.link;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.green-text;
+                }
+            }
 
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                source: Icons.arrow-right;
-                tint: Theme.green-text;
-                size: 16px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: Icons.arrow-right;
+                    tint: Theme.green-text;
+                    size: 16px;
+                }
             }
         }
 

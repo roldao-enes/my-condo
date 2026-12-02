@@ -199,3 +199,25 @@ fn notes_survive_closing_the_app_and_do_not_depend_on_the_year() {
         ["Falar com o administrador"]
     );
 }
+
+#[test]
+fn the_links_of_the_overview_sections_take_you_there_when_clicked() {
+    use slint::platform::PointerEventButton;
+
+    let h = Harness::fresh();
+    setup_admin(&h);
+    h.tall();
+    h.click("Notas");
+    add(&h, "Nova tarefa", "Guardar tarefa", "Renovar o seguro", "");
+
+    // A real click on the link, not only its accessible action: the click area must cover it.
+    h.click("Visão geral");
+    h.find("Ver todas")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(h.backend().get_page().as_str(), "notes");
+
+    h.click("Visão geral");
+    h.find("Ver pessoas")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(h.backend().get_page().as_str(), "people");
+}
