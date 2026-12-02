@@ -130,6 +130,15 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    icon: Icons.note;
+                    text: "Notas";
+                    active: Backend.page == "notes";
+                    clicked => {
+                        Backend.navigate("notes");
+                    }
+                }
+
+                NavItem {
                     icon: Icons.mail;
                     text: "Comunicados";
                     active: Backend.page == "announcements" || Backend.page == "announcement";

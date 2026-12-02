@@ -34,6 +34,7 @@ use crate::{ActivityRow, AppWindow, Backend, RelationRow, StatCard, UnitRow};
 
 mod announcements;
 mod finance;
+mod notes;
 mod providers;
 mod updates;
 
@@ -516,6 +517,11 @@ impl Controller {
         backend.set_relationships(model(vec![]));
         backend.set_overview_units(model(vec![]));
         backend.set_activity(model(vec![]));
+        backend.set_post_its(model(vec![]));
+        backend.set_tasks_open(model(vec![]));
+        backend.set_tasks_done(model(vec![]));
+        backend.set_overview_tasks(model(vec![]));
+        backend.set_open_tasks_count(0);
         self.directory = Directory {
             units: vec![],
             people: vec![],
@@ -542,8 +548,8 @@ impl Controller {
     fn show_page(&mut self, ui: &AppWindow, page: &str) {
         let backend = ui.global::<Backend>();
         let page = match page {
-            "units" | "people" | "finances" | "providers" | "announcements" | "announcement"
-            | "settings" => page,
+            "units" | "people" | "finances" | "providers" | "notes" | "announcements"
+            | "announcement" | "settings" => page,
             _ => "overview",
         };
         backend.set_page(page.into());
@@ -698,6 +704,12 @@ impl Controller {
                 String::new(),
                 (String::new(), String::new()),
             ),
+            "notes" => (
+                "Notas",
+                "Notas",
+                String::new(),
+                (String::new(), String::new()),
+            ),
             "settings" => (
                 "Definições",
                 "Definições",
@@ -720,6 +732,8 @@ impl Controller {
         if page == "finances" {
             self.refresh_finances(ui);
         }
+        // Also read for the overview's widget, so every page refresh keeps it current.
+        self.refresh_notes(ui);
         if page == "providers" {
             self.refresh_providers(ui);
         }
@@ -1571,6 +1585,7 @@ pub fn attach(ui: &AppWindow, controller: Controller) -> Rc<RefCell<Controller>>
     ));
     finance::attach(ui, &controller);
     providers::attach(ui, &controller);
+    notes::attach(ui, &controller);
     let mut timers = announcements::attach(ui, &controller);
     timers.extend(updates::attach(ui, &controller));
     controller.borrow_mut().timers = timers;

@@ -1162,3 +1162,59 @@ export component ProgressBar inherits Rectangle {
         background: root.fill;
     }
 }
+
+// A section title with an optional count and a link on the right.
+export component SectionHeading inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> count;
+    in property <string> link;
+    callback link-clicked();
+    spacing: 8px;
+    SelectableText {
+        text: root.title;
+        font-size: 19px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+
+    if root.count != "": SelectableText {
+        text: root.count;
+        font-size: 14px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+
+    if root.link != "": HorizontalLayout {
+        spacing: 6px;
+        horizontal-stretch: 0;
+        VerticalLayout {
+            alignment: center;
+            SelectableText {
+                text: root.link;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.green-text;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: Icons.arrow-right;
+                tint: Theme.green-text;
+                size: 16px;
+            }
+        }
+
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                root.link-clicked();
+            }
+        }
+    }
+}

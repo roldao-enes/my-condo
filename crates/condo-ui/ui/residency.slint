@@ -2,62 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Backend, UnitRow, RelationRow } from "state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Icon, IconButton, AppButton, TextField, SelectField, Avatar, Badge, Card, Modal, SearchBox, Segmented, ProgressBar, EmptyState, FormActions, InlineError, PageHeading, StatTile, SelectableText } from "components.slint";
-
-component SectionHeading inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> count;
-    in property <string> link;
-    callback link-clicked();
-    spacing: 8px;
-    SelectableText {
-        text: root.title;
-        font-size: 19px;
-        font-weight: 600;
-        color: Theme.text;
-        vertical-alignment: center;
-    }
-
-    if root.count != "": SelectableText {
-        text: root.count;
-        font-size: 14px;
-        color: Theme.muted;
-        vertical-alignment: center;
-    }
-    Rectangle {
-        horizontal-stretch: 1;
-    }
-
-    if root.link != "": HorizontalLayout {
-        spacing: 6px;
-        horizontal-stretch: 0;
-        VerticalLayout {
-            alignment: center;
-            SelectableText {
-                text: root.link;
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.green-text;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                source: Icons.arrow-right;
-                tint: Theme.green-text;
-                size: 16px;
-            }
-        }
-
-        TouchArea {
-            mouse-cursor: MouseCursor.pointer;
-            clicked => {
-                root.link-clicked();
-            }
-        }
-    }
-}
+import { Icon, IconButton, AppButton, TextField, SelectField, Avatar, Badge, Card, Modal, SearchBox, Segmented, ProgressBar, EmptyState, FormActions, InlineError, PageHeading, StatTile, SelectableText, SectionHeading } from "components.slint";
 
 component UnitCard inherits Rectangle {
     in property <UnitRow> unit;
@@ -229,6 +174,88 @@ export component OverviewPage inherits ScrollView {
                 width: (grid.width - 2 * grid.gap) / 3;
                 clicked => {
                     Backend.open-unit-detail(unit.id);
+                }
+            }
+        }
+
+        SectionHeading {
+            title: "Tarefas pendentes";
+            count: Backend.open-tasks-count > 0 ? "\{Backend.open-tasks-count}" : "";
+            link: "Ver todas";
+            link-clicked => {
+                Backend.navigate("notes");
+            }
+        }
+
+        if Backend.overview-tasks.length == 0: Card {
+            height: 72px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        source: Icons.check;
+                        tint: Theme.green-text;
+                        size: 20px;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    SelectableText {
+                        text: "Sem tarefas pendentes.";
+                        color: Theme.muted;
+                        font-size: 14px;
+                    }
+                }
+            }
+        }
+        if Backend.overview-tasks.length > 0: Card {
+            VerticalLayout {
+                for task[i] in Backend.overview-tasks: Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                visible: task.pinned;
+                                source: Icons.pin;
+                                tint: Theme.green-text;
+                                size: 16px;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: task.title;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                overflow: elide;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            SelectableText {
+                                text: task.ago;
+                                font-size: 13px;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+
+                    if i < Backend.overview-tasks.length - 1: Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                    }
                 }
             }
         }

@@ -4,7 +4,7 @@
 //! person can read, diff and keep in a folder:
 //!
 //! ```text
-//! condo-base.json    users, settings, units, people, occupancies, finance tags
+//! condo-base.json    users, settings, units, people, occupancies, providers, notes, finance tags
 //! condo-2024.json    that year's movements, charges, payments, announcements (with their email
 //!                    jobs and attempts) and audit events
 //! condo-2025.json    ...
@@ -52,13 +52,14 @@ pub fn year_file(year: i32) -> String {
 }
 
 /// Tables with no year, in the order they must be loaded.
-const BASE_TABLES: [&str; 7] = [
+const BASE_TABLES: [&str; 8] = [
     "users",
     "app_settings",
     "units",
     "people",
     "occupancies",
     "providers",
+    "notes",
     "finance_tags",
 ];
 
@@ -696,6 +697,9 @@ mod tests {
                (1, 'Rita', 'rita@example.test'), (2, 'Sam', NULL);
              INSERT INTO occupancies (unit_id, person_id, role, start_date, end_date) VALUES
                (1, 1, 'owner', '2020-01-01', NULL), (2, 2, 'resident', '2021-01-01', '2024-12-31');
+             INSERT INTO notes (id, kind, title, body, color, status, pinned, done_at) VALUES
+               (1, 'note', 'Chave da arrecadação', NULL, 'sand', 'open', 1, NULL),
+               (2, 'task', 'Pedir orçamento do elevador', 'Três propostas', 'blue', 'done', 0, '2025-02-01T09:00:00.000Z');
              INSERT INTO finance_tags (id, name, pattern, match_type, direction, category, owner_id, unit_id, created_by) VALUES
                (1, 'Limpeza', 'CLEAN', 'contains', 'debit', 'recurring', NULL, NULL, 1),
                (2, 'Rita', 'RITA', 'exact', 'credit', 'resident_payment', 1, 1, 1);
@@ -824,6 +828,7 @@ mod tests {
         assert_eq!(counts(&base, "app_settings"), 2);
         assert_eq!(counts(&base, "units"), 2);
         assert_eq!(counts(&base, "finance_tags"), 2);
+        assert_eq!(counts(&base, "notes"), 2, "notes belong to no year");
         assert_eq!(
             counts(&base, "finance_transactions"),
             0,

@@ -3,6 +3,7 @@
 pub mod balances;
 pub mod budget;
 pub mod locale;
+pub mod notes;
 pub mod occupancy;
 pub mod providers;
 pub mod recipients;
