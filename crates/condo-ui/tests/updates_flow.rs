@@ -330,13 +330,11 @@ fn an_upgraded_database_tells_the_person_where_the_safety_copy_is() {
     // Make the data folder look like it was left by the previous schema version.
     {
         let conn = condo_db::rusqlite::Connection::open(paths.database()).unwrap();
-        // Undo the latest migration (the yearly budget), leaving what schema 4 looked like.
+        // Undo the latest migration (the opening credit flag), leaving what schema 6 looked like.
         // Update this together with the migration list when a newer one is added.
         conn.execute_batch(
-            "DROP INDEX budget_lines_year;
-             DROP TABLE budget_lines;
-             DROP TABLE budgets;
-             PRAGMA user_version = 4;",
+            "ALTER TABLE finance_charges DROP COLUMN credit;
+             PRAGMA user_version = 6;",
         )
         .unwrap();
     }
@@ -352,7 +350,7 @@ fn an_upgraded_database_tells_the_person_where_the_safety_copy_is() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
-    assert!(copies[0].ends_with("-v4-to-v5.db"), "{copies:?}");
+    assert!(copies[0].ends_with("-v6-to-v7.db"), "{copies:?}");
     h.snapshot("73-upgrade-notice");
 
     // Only once: the next start finds nothing to upgrade and says nothing.

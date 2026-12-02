@@ -592,6 +592,50 @@ impl Controller {
         );
     }
 
+    // --- Opening balance (debt carried over from before the app) ------------------------
+
+    pub fn open_opening(&mut self, ui: &AppWindow) {
+        self.open_dialog(ui, "opening");
+    }
+
+    /// `kind` is 0 for debt (the owner owes) and 1 for credit (the owner paid ahead); `amount` is
+    /// always a positive number.
+    pub fn set_opening_balance(&mut self, ui: &AppWindow, account: i32, kind: i32, amount: &str) {
+        let intent = "set an opening balance".to_owned();
+        let parsed = (|| {
+            let (owner_id, unit_id) = self
+                .account_at(account)
+                .ok_or_else(|| invalid("Selecione um proprietário."))?;
+            let cents = parse_money(amount)?;
+            if cents <= 0 {
+                return Err(invalid(
+                    "Indique um montante positivo e escolha se é dívida ou crédito.",
+                ));
+            }
+            Ok((owner_id, unit_id, if kind == 1 { -cents } else { cents }))
+        })();
+        let (owner_id, unit_id, cents) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return self.reject(ui, "finance.opening.set", &self.actor(), &intent, &error)
+            }
+        };
+        let note = format!(
+            "set opening balance of {} for owner #{owner_id} in unit #{unit_id}",
+            money(cents.abs())
+        );
+        self.mutate(
+            ui,
+            "finance.opening.set",
+            &intent,
+            "Saldo transitado registado.",
+            move |conn, actor, _| {
+                finance::set_opening_balance(conn, actor, owner_id, unit_id, cents)
+            },
+            move |id| format!("{note} (charge #{id})"),
+        );
+    }
+
     // --- Classifying expenses -----------------------------------------------------------
 
     fn transaction(&self, id: i64) -> Option<&finance::TransactionView> {
@@ -1208,6 +1252,9 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
             due.as_str(),
             amount.as_str()
         ));
+    on!(on_open_opening, |c, ui| c.open_opening(&ui));
+    on!(on_set_opening_balance, |c, ui, account, kind, amount| c
+        .set_opening_balance(&ui, account, kind, amount.as_str()));
     on!(on_open_classify, |c, ui, id| c.open_classify(&ui, id));
     on!(on_classify, |c, ui, id, category, remember| c
         .classify(&ui, id, category, remember));

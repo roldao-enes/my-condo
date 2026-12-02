@@ -393,6 +393,10 @@ export global Backend {
     // owner/unit index, description, due date, amount
     callback create-charge(int, string, string, string);
 
+    // Balance carried over from before the app: owner/unit index, 0 debt or 1 credit, amount
+    callback open-opening();
+    callback set-opening-balance(int, int, string);
+
     in property <TxRow> classify-target;
     in property <int> classify-index;
     callback open-classify(int);

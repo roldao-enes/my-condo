@@ -844,3 +844,202 @@ fn a_payment_is_never_put_on_someone_elses_quotas() {
         Err(ServiceError::NotFound(_))
     ));
 }
+
+// --- Opening balance (debt carried over from before the app) ---------------------------------
+
+fn paid_of(conn: &Connection, charge: i64) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0) FROM finance_payments WHERE charge_id = ?1",
+        [charge],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_opening_balance_is_one_ordinary_charge_per_account_that_can_be_corrected() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+
+    let id = finance::set_opening_balance(&mut conn, user, owner, unit, 45_000).unwrap();
+    let (due, amount, opening): (String, i64, bool) = conn
+        .query_row(
+            "SELECT due_date, amount, opening FROM finance_charges WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (due.as_str(), amount, opening),
+        ("2025-12-31", 45_000, true)
+    );
+
+    // Setting it again corrects the same charge instead of adding a second one.
+    assert_eq!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, 50_000).unwrap(),
+        id
+    );
+    assert_eq!(count(&conn, "finance_charges"), 1);
+    let actions: Vec<String> = conn
+        .prepare("SELECT action FROM audit_events WHERE entity_type = 'charge' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "finance.opening_balance_set",
+            "finance.opening_balance_changed"
+        ]
+    );
+
+    // It is a real charge: it counts as the account's debt and is overdue.
+    let (charges, payments) = finance::ledger(&conn).unwrap();
+    let balances = condo_core::balances::finance_balances(&charges, &payments, d(2026, 3, 1));
+    assert_eq!(
+        (
+            balances.accounts[0].outstanding,
+            balances.accounts[0].overdue
+        ),
+        (50_000, 50_000)
+    );
+}
+
+#[test]
+fn an_opening_balance_needs_a_real_owner_and_a_sensible_amount() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    for bad in [0, 2_000_000_001, -2_000_000_001] {
+        assert!(matches!(
+            finance::set_opening_balance(&mut conn, user, owner, unit, bad),
+            Err(ServiceError::InvalidInput(_))
+        ));
+    }
+    assert!(matches!(
+        finance::set_opening_balance(&mut conn, user, owner + 99, unit, 100),
+        Err(ServiceError::Rejected(_))
+    ));
+    assert_eq!(count(&conn, "finance_charges"), 0);
+}
+
+#[test]
+fn an_opening_balance_cannot_drop_below_what_was_already_paid_and_is_paid_first() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let opening = finance::set_opening_balance(&mut conn, user, owner, unit, 30_000).unwrap();
+    let current = finance::create_charge(
+        &mut conn,
+        user,
+        &NewCharge {
+            owner_id: owner,
+            unit_id: unit,
+            description: "Quota 2026".into(),
+            due_date: d(2026, 3, 31),
+            amount: 10_000,
+        },
+    )
+    .unwrap();
+    import(
+        &mut conn,
+        user,
+        "2026-05-02\t2026-05-02\tTRF Owner\t350\t900",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE finance_transactions SET owner_id = ?1, unit_id = ?2",
+        [owner, unit],
+    )
+    .unwrap();
+
+    // Automatic allocation is oldest first, so the carried-over debt is settled before the quota.
+    finance::auto_allocate(&mut conn, user, None).unwrap();
+    assert_eq!(paid_of(&conn, opening), 30_000);
+    assert_eq!(paid_of(&conn, current), 5_000);
+
+    // Lowering it under the 300 € already paid is refused; down to exactly that is fine.
+    assert!(matches!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, 29_999),
+        Err(ServiceError::Rejected(_))
+    ));
+    finance::set_opening_balance(&mut conn, user, owner, unit, 30_000).unwrap();
+}
+
+#[test]
+fn opening_balances_do_not_add_a_year_of_their_own() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    finance::set_opening_balance(&mut conn, user, owner, unit, 30_000).unwrap();
+    assert_eq!(finance::years(&conn).unwrap(), Vec::<i32>::new());
+}
+
+#[test]
+fn an_opening_credit_offsets_the_debt_of_its_own_account_only_and_cannot_be_paid() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let credit = finance::set_opening_balance(&mut conn, user, owner, unit, -20_000).unwrap();
+    finance::create_charge(
+        &mut conn,
+        user,
+        &NewCharge {
+            owner_id: owner,
+            unit_id: unit,
+            description: "Quota 2026".into(),
+            due_date: d(2026, 1, 31),
+            amount: 50_000,
+        },
+    )
+    .unwrap();
+
+    let (charges, payments) = finance::ledger(&conn).unwrap();
+    assert_eq!(charges[0].amount, -20_000);
+    let today = d(2026, 3, 1);
+    let account = &condo_core::balances::finance_balances(&charges, &payments, today).accounts[0];
+    assert_eq!((account.outstanding, account.overdue), (30_000, 30_000));
+    assert_eq!((account.quotas, account.charged), (1, 50_000));
+
+    // Money cannot be put on a credit, by hand or automatically.
+    import(
+        &mut conn,
+        user,
+        "2026-02-02\t2026-02-02\tTRF Owner\t100\t900",
+    )
+    .unwrap();
+    let movement = first_transaction_id(&conn);
+    assert!(matches!(
+        finance::allocate(&mut conn, user, movement, credit, 5_000, false),
+        Err(ServiceError::Rejected(_))
+    ));
+    conn.execute(
+        "UPDATE finance_transactions SET owner_id = ?1, unit_id = ?2",
+        [owner, unit],
+    )
+    .unwrap();
+    finance::auto_allocate(&mut conn, user, None).unwrap();
+    assert_eq!(paid_of(&conn, credit), 0);
+
+    // A credit may become a debt and back while nothing has been paid on it.
+    finance::set_opening_balance(&mut conn, user, owner, unit, 7_000).unwrap();
+    finance::set_opening_balance(&mut conn, user, owner, unit, -3_000).unwrap();
+    assert_eq!(count(&conn, "finance_charges"), 2);
+}
+
+#[test]
+fn a_debt_that_was_paid_cannot_turn_into_a_credit() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    let debt = finance::set_opening_balance(&mut conn, user, owner, unit, 10_000).unwrap();
+    import(
+        &mut conn,
+        user,
+        "2026-02-02\t2026-02-02\tTRF Owner\t40\t900",
+    )
+    .unwrap();
+    let movement = first_transaction_id(&conn);
+    finance::allocate(&mut conn, user, movement, debt, 4_000, false).unwrap();
+    assert!(matches!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, -10_000),
+        Err(ServiceError::Rejected(_))
+    ));
+}

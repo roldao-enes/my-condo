@@ -361,7 +361,7 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
         None => true,
         Some(y) => {
             let due = c.charge.due_date.year();
-            due == y || (due < y && c.outstanding > 0)
+            due == y || (due < y && c.outstanding != 0)
         }
     };
     let charges = balances
@@ -378,7 +378,9 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
             )
         })
         .map(|c| {
-            let (status, tone) = if c.outstanding == 0 {
+            let (status, tone) = if c.outstanding < 0 {
+                ("Crédito", "green")
+            } else if c.outstanding == 0 {
                 ("Liquidada", "green")
             } else if c.overdue > 0 {
                 ("Vencida", "rose")
