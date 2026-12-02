@@ -17,12 +17,13 @@ without breaking a rule.
 ## 0. The big picture
 
 One administrator runs one condominium, on one computer, with no server. All data is in one SQLite
-file. The app covers four jobs:
+file. The app covers these jobs:
 
 1. **Residency**: which units exist, who owns them and who lives in them.
 2. **Finances**: import the bank statement, sort expenses, bill owners, match payments to bills.
 3. **Budget**: plan the year's costs and split them equally between owners as quotas.
 4. **Announcements**: email the owners, with a retrying queue.
+5. **Notes**: the administrator's post-its and task backlog (section 6b).
 
 Everything is audited, nothing is deleted without a trace, and every change is all-or-nothing.
 
@@ -309,6 +310,27 @@ A budget is the plan for one year: what the providers should cost, plus an amoun
 
 ---
 
+## 6b. Notes and tasks (Notas)
+
+The administrator's post-its and task backlog. They belong to the condominium, not to a year, so
+the year selector never hides them.
+
+| ID | Rule |
+|---|---|
+| **NOTE-1** | A **note** (`note`) is a free-form post-it. A **task** (`task`) is a post-it that can be ticked off. Both are one record, so a note can become a task and back. |
+| **NOTE-2** | Required: a title of 1 to 160 characters. Optional: a text of up to 2000 characters. Blank text is stored as empty. |
+| **NOTE-3** | A post-it has one of four colours (`sand`, `green`, `blue`, `rose`). They are drawn with the theme's own soft colours, so they follow light and dark mode. |
+| **NOTE-4** | **Only tasks can be done.** Ticking a task stamps when it was done; ticking it again keeps the first time; reopening clears it. A note is never done: turning a done task into a note makes it open, and turning a note into a task makes it an open one. |
+| **NOTE-5** | A post-it can be **pinned**. The backlog shows pinned tasks first, then the **oldest first**. Notes show pinned first, then the newest first. Done tasks show the most recently done first and are hidden until asked for. |
+| **NOTE-6** | **Age is shown in Lisbon calendar days**, not blocks of 24 hours: "hoje", "ontem", "há 2 dias" up to 6 days, then "há N semanas" (7 to 29 days), "há N meses" (30 days each, up to 364 days) and "há N anos". A done task reads "concluída há ...". A time in the future reads "hoje". |
+| **NOTE-7** | The **overview** lists the first **5** open tasks, in backlog order, with the total and a link to the Notas page. |
+| **NOTE-8** | Removing a post-it asks for confirmation. Every change is audited with the **kind and title only; the text is left out on purpose**. |
+| **NOTE-9** | Notes are part of the **base export** (`condo-base.json`) and are replaced by an import, so they survive a restore. |
+
+**Where it lives:** `condo-core/src/notes.rs`, `condo-core/src/locale.rs` (`time_ago`), `condo-db/src/notes.rs`, `condo-db/migrations/0008_notes.sql`, `condo-ui/src/viewmodel/notes.rs`, `condo-ui/src/controller/notes.rs`, `condo-ui/ui/notes.slint`.
+
+---
+
 ## 7. Data safety
 
 | ID | Rule |
@@ -316,7 +338,7 @@ A budget is the plan for one year: what the providers should cost, plus an amoun
 | **SAFE-1** | **Backup** writes a consistent snapshot of the database (even while the app runs), through a temporary file renamed into place, so a half-written backup never replaces a good one. |
 | **SAFE-2** | **Restore** first checks that the backup is a healthy database this version can use. It then saves the current database as `before-restore-<time>.db`, so **a restore can itself be undone**. If anything fails before the final step, the current database is untouched. |
 | **SAFE-3** | **Schema upgrades are safe.** Before upgrading the database, the app takes a verified snapshot in the `backups` folder, and keeps the **5 newest**. A database from a **newer** app version is refused. |
-| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, tags) and **one file per year** (`condo-<year>.json`: movements, charges, payments, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
+| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, providers, notes, tags) and **one file per year** (`condo-<year>.json`: movements, charges, payments, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
 | **SAFE-5** | A row belongs to a year by: movement by date; charge by due date; payment by its movement's year; announcements, email jobs and audit events by creation time. |
 | **SAFE-6** | **JSON import replaces everything.** The files are first loaded into a scratch database with the real constraints. A safety copy `before-import-<time>.db` is then saved, and the data is swapped in **one transaction**. On any error, nothing changes. |
 | **SAFE-7** | An import must have **exactly one base file and no repeated year**. It is refused if a payment would point at a charge from a year not selected, so those years must be imported together. Older format files are upgraded on read. |

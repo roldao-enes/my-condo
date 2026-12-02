@@ -12,6 +12,7 @@ pub mod demo;
 pub mod email_queue;
 pub mod error;
 pub mod finance;
+pub mod notes;
 pub mod providers;
 pub mod residency;
 pub mod settings;
@@ -36,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_budget.sql"),
     include_str!("../migrations/0006_opening_balance.sql"),
     include_str!("../migrations/0007_opening_credit.sql"),
+    include_str!("../migrations/0008_notes.sql"),
 ];
 
 /// The schema version this build creates and understands.

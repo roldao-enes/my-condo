@@ -215,11 +215,35 @@ export struct ProviderTagDraft {
     category-index: int,
 }
 
+export struct NoteRow {
+    id: int,
+    // "note" | "task"
+    kind: string,
+    title: string,
+    body: string,
+    // "sand" | "green" | "blue" | "rose"
+    color: string,
+    done: bool,
+    pinned: bool,
+    // "há 3 dias"; for a done task "concluída há 3 dias".
+    ago: string,
+}
+
+export struct NoteDraft {
+    // -1 while creating
+    id: int,
+    // 0 note, 1 task
+    kind-index: int,
+    title: string,
+    body: string,
+    color-index: int,
+}
+
 export global Backend {
     // --- Session and navigation ---------------------------------------------------------
     // "login" | "setup" | "main"
     in-out property <string> screen: "login";
-    // "overview" | "units" | "people" | "finances" | "providers" | "announcements" | "settings"
+    // "overview" | "units" | "people" | "finances" | "providers" | "notes" | "announcements" | "settings"
     in-out property <string> page: "overview";
     in property <string> user-name;
     in property <string> user-initials;
@@ -458,6 +482,30 @@ export global Backend {
     callback open-provider-tag(int, int);
     // provider id, tag id (-1 new), pattern, match index, category index
     callback save-provider-tag(int, int, string, int, int);
+
+    // --- Notes ------------------------------------------------------------------------------
+    // Post-its (kind note), the open task backlog and the done tasks, each in display order.
+    in property <[NoteRow]> post-its;
+    in property <[NoteRow]> tasks-open;
+    in property <[NoteRow]> tasks-done;
+    in property <string> notes-subtitle;
+    // The overview widget: the first open tasks, and how many there are in all.
+    in property <[NoteRow]> overview-tasks;
+    in property <int> open-tasks-count;
+    in property <NoteDraft> note-draft;
+    in property <string> note-remove-name;
+    in property <int> note-remove-id;
+    // "note" | "note-remove" (dialogs)
+    // note id (-1 new), kind index when new
+    callback open-note(int, int);
+    // note id (-1 new), kind index, title, body, colour index
+    callback save-note(int, int, string, string, int);
+    // task id, done
+    callback toggle-task(int, bool);
+    // note id, pinned
+    callback toggle-pin(int, bool);
+    callback open-note-remove(int);
+    callback confirm-note-remove(int);
 
     // --- Announcements --------------------------------------------------------------------
     in property <[AnnRow]> ann-rows;

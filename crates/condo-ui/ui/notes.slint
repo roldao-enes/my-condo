@@ -1,0 +1,546 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Backend, NoteRow } from "state.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Icon, IconButton, AppButton, TextField, TextArea, Segmented, Card, Modal, EmptyState, FormActions, InlineError, PageHeading, SelectableText, SectionHeading } from "components.slint";
+
+// The post-it colours are the theme's own soft colours, so they follow light and dark.
+export global NoteColors {
+    pure public function background(color: string) -> color {
+        return color == "green" ? Theme.green-soft : color == "blue" ? Theme.provider-soft : color == "rose" ? Theme.danger-soft : Theme.surface-alt;
+    }
+}
+
+// A note drawn as a coloured card.
+component PostIt inherits Rectangle {
+    in property <NoteRow> note;
+    callback pin();
+    callback edit();
+    callback remove();
+    height: 176px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: NoteColors.background(root.note.color);
+    drop-shadow-blur: 14px;
+    drop-shadow-color: Theme.shadow-sm;
+    drop-shadow-offset-y: 3px;
+
+    VerticalLayout {
+        padding: 16px;
+        padding-bottom: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.note.title;
+                font-size: 16px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            if root.note.pinned: VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: Icons.pin;
+                    tint: Theme.green-text;
+                    size: 16px;
+                }
+            }
+        }
+
+        // The body is cut off by the card rather than growing it.
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            Text {
+                width: parent.width;
+                text: root.note.body;
+                font-size: 14px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 0px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.note.ago;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+            }
+
+            IconButton {
+                icon: Icons.pin;
+                label: (root.note.pinned ? "Desafixar nota: " : "Fixar nota: ") + root.note.title;
+                clicked => {
+                    root.pin();
+                }
+            }
+
+            IconButton {
+                icon: Icons.pencil;
+                label: "Editar nota: " + root.note.title;
+                clicked => {
+                    root.edit();
+                }
+            }
+
+            IconButton {
+                icon: Icons.trash;
+                label: "Remover nota: " + root.note.title;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+}
+
+// One line of the backlog: a tick, the title with its age, and the actions.
+component TaskRow inherits Rectangle {
+    in property <NoteRow> task;
+    in property <bool> last;
+    callback toggle();
+    callback pin();
+    callback edit();
+    callback remove();
+    height: 64px;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            tick := Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: 1.5px;
+                border-color: root.task.done ? Theme.green : Theme.border;
+                background: root.task.done ? Theme.green : Theme.surface;
+                accessible-role: checkbox;
+                accessible-label: (root.task.done ? "Reabrir tarefa: " : "Concluir tarefa: ") + root.task.title;
+                accessible-checked: root.task.done;
+                accessible-action-default => {
+                    root.toggle();
+                }
+                Icon {
+                    visible: root.task.done;
+                    source: Icons.tick;
+                    tint: Theme.on-green;
+                    size: 16px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.toggle();
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: NoteColors.background(root.task.color);
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.task.title;
+                font-size: 15px;
+                font-weight: 600;
+                color: root.task.done ? Theme.muted : Theme.text;
+                overflow: elide;
+            }
+
+            if root.task.body != "": Text {
+                text: root.task.body;
+                font-size: 13px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.task.ago;
+                font-size: 13px;
+                color: Theme.muted;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                visible: root.task.pinned;
+                source: Icons.pin;
+                tint: Theme.green-text;
+                size: 16px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.pin;
+                label: (root.task.pinned ? "Desafixar tarefa: " : "Fixar tarefa: ") + root.task.title;
+                clicked => {
+                    root.pin();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.pencil;
+                label: "Editar tarefa: " + root.task.title;
+                clicked => {
+                    root.edit();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.trash;
+                label: "Remover tarefa: " + root.task.title;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+
+    if !root.last: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component NotesPage inherits VerticalLayout {
+    property <bool> show-done: false;
+    spacing: 16px;
+    PageHeading {
+        eyebrow: "GESTÃO DO CONDOMÍNIO";
+        title: "Notas";
+        subtitle: Backend.notes-subtitle;
+        AppButton {
+            text: "Nova nota";
+            icon: Icons.plus;
+            clicked => {
+                Backend.open-note(-1, 0);
+            }
+        }
+
+        AppButton {
+            kind: "primary";
+            text: "Nova tarefa";
+            icon: Icons.plus;
+            clicked => {
+                Backend.open-note(-1, 1);
+            }
+        }
+    }
+
+    if Backend.post-its.length + Backend.tasks-open.length + Backend.tasks-done.length == 0: EmptyState {
+        icon: Icons.note;
+        title: "Sem notas nem tarefas";
+        text: "Use as notas para o que não quer esquecer e as tarefas para o que há a fazer no condomínio. As tarefas por fazer aparecem na visão geral.";
+        action: "Nova tarefa";
+        action-icon: Icons.plus;
+        action-clicked => {
+            Backend.open-note(-1, 1);
+        }
+    }
+    if Backend.post-its.length + Backend.tasks-open.length + Backend.tasks-done.length > 0: ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-right: 8px;
+            padding-bottom: 32px;
+            spacing: 32px;
+            alignment: start;
+
+            VerticalLayout {
+                spacing: 16px;
+                alignment: start;
+                SectionHeading {
+                    title: "Tarefas";
+                    count: Backend.tasks-open.length > 0 ? "\{Backend.tasks-open.length} por fazer" : "";
+                }
+
+                if Backend.tasks-open.length == 0: Card {
+                    height: 72px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                source: Icons.check;
+                                tint: Theme.green-text;
+                                size: 20px;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            SelectableText {
+                                text: "Nada por fazer. Está tudo em dia.";
+                                color: Theme.muted;
+                                font-size: 14px;
+                            }
+                        }
+                    }
+                }
+                if Backend.tasks-open.length > 0: Card {
+                    VerticalLayout {
+                        for task[i] in Backend.tasks-open: TaskRow {
+                            task: task;
+                            last: i == Backend.tasks-open.length - 1;
+                            toggle => {
+                                Backend.toggle-task(task.id, true);
+                            }
+                            pin => {
+                                Backend.toggle-pin(task.id, !task.pinned);
+                            }
+                            edit => {
+                                Backend.open-note(task.id, 1);
+                            }
+                            remove => {
+                                Backend.open-note-remove(task.id);
+                            }
+                        }
+                    }
+                }
+                if Backend.tasks-done.length > 0: HorizontalLayout {
+                    alignment: start;
+                    AppButton {
+                        kind: "ghost";
+                        text: root.show-done ? "Esconder concluídas" : "Mostrar concluídas (\{Backend.tasks-done.length})";
+                        clicked => {
+                            root.show-done = !root.show-done;
+                        }
+                    }
+                }
+                if Backend.tasks-done.length > 0 && root.show-done: Card {
+                    VerticalLayout {
+                        for task[i] in Backend.tasks-done: TaskRow {
+                            task: task;
+                            last: i == Backend.tasks-done.length - 1;
+                            toggle => {
+                                Backend.toggle-task(task.id, false);
+                            }
+                            pin => {
+                                Backend.toggle-pin(task.id, !task.pinned);
+                            }
+                            edit => {
+                                Backend.open-note(task.id, 1);
+                            }
+                            remove => {
+                                Backend.open-note-remove(task.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 16px;
+                alignment: start;
+                SectionHeading {
+                    title: "Notas";
+                    count: Backend.post-its.length > 0 ? "\{Backend.post-its.length}" : "";
+                }
+
+                if Backend.post-its.length == 0: Card {
+                    height: 72px;
+                    HorizontalLayout {
+                        alignment: center;
+                        VerticalLayout {
+                            alignment: center;
+                            SelectableText {
+                                text: "Ainda não há notas.";
+                                color: Theme.muted;
+                                font-size: 14px;
+                            }
+                        }
+                    }
+                }
+                if Backend.post-its.length > 0: grid := Rectangle {
+                    property <length> gap: 24px;
+                    property <int> rows: Math.ceil(Backend.post-its.length / 3);
+                    height: self.rows * 176px + max(0, self.rows - 1) * self.gap;
+                    for note[i] in Backend.post-its: PostIt {
+                        note: note;
+                        x: Math.mod(i, 3) * (self.width + grid.gap);
+                        y: Math.floor(i / 3) * (176px + grid.gap);
+                        width: (grid.width - 2 * grid.gap) / 3;
+                        pin => {
+                            Backend.toggle-pin(note.id, !note.pinned);
+                        }
+                        edit => {
+                            Backend.open-note(note.id, 0);
+                        }
+                        remove => {
+                            Backend.open-note-remove(note.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component NoteDialog inherits Modal {
+    property <bool> is-task: Backend.note-draft.kind-index == 1;
+    in-out property <int> color-index: Backend.note-draft.color-index;
+    property <[string]> color-keys: ["sand", "green", "blue", "rose"];
+    property <[string]> color-names: ["Areia", "Verde", "Azul", "Rosa"];
+    title: Backend.note-draft.id < 0 ? (root.is-task ? "Nova tarefa" : "Nova nota") : (root.is-task ? "Editar tarefa" : "Editar nota");
+    card-width: 520px;
+    close => {
+        Backend.close-dialog();
+    }
+    init => {
+        title-field.focus-field();
+    }
+    function submit() {
+        Backend.save-note(Backend.note-draft.id, root.is-task ? 1 : 0, title-field.text, body.text, root.color-index);
+    }
+
+    Segmented {
+        first: "Nota";
+        second: "Tarefa";
+        second-selected: root.is-task;
+        chose(second) => {
+            // Only the kind changes; what was typed stays.
+            root.is-task = second;
+        }
+    }
+
+    title-field := TextField {
+        label: "Título";
+        placeholder: root.is-task ? "Ex.: Pedir orçamento para o elevador" : "Ex.: A chave da arrecadação está com o porteiro";
+        text: Backend.note-draft.title;
+        accepted => {
+            root.submit();
+        }
+    }
+
+    body := TextArea {
+        label: "Texto";
+        placeholder: "Opcional";
+        area-height: 110px;
+        text: Backend.note-draft.body;
+    }
+
+    VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: "Cor";
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            for key[i] in root.color-keys: Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: NoteColors.background(key);
+                border-width: i == root.color-index ? 3px : 1px;
+                border-color: i == root.color-index ? Theme.green : Theme.border;
+                accessible-role: button;
+                accessible-label: "Cor: " + root.color-names[i];
+                accessible-checked: i == root.color-index;
+                accessible-action-default => {
+                    root.color-index = i;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.color-index = i;
+                    }
+                }
+            }
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: root.is-task ? "Guardar tarefa" : "Guardar nota";
+        submit => {
+            root.submit();
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}
+
+export component NoteRemoveDialog inherits Modal {
+    title: "Remover";
+    close => {
+        Backend.close-dialog();
+    }
+
+    SelectableText {
+        text: Backend.note-remove-name;
+        font-size: 15px;
+        font-weight: 600;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+
+    SelectableText {
+        text: "Deixa de estar registada. Esta ação fica no registo de auditoria.";
+        font-size: 14px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Remover";
+        submit => {
+            Backend.confirm-note-remove(Backend.note-remove-id);
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}

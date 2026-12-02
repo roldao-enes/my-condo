@@ -95,6 +95,25 @@ pub fn today() -> NaiveDate {
     lisbon_date(Utc::now())
 }
 
+/// How long before `now` something happened, in words: "hoje", "ontem", "há 3 dias",
+/// "há 2 semanas", "há 5 meses", "há 1 ano".
+///
+/// It counts calendar days in Lisbon, not blocks of 24 hours, so something from 23:50 reads
+/// "ontem" just after midnight. From 7 days on it counts weeks, from 30 days months (of 30
+/// days) and from 365 days years. An instant in the future (a clock set back) reads "hoje".
+pub fn time_ago(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let days = (lisbon_date(now) - lisbon_date(then)).num_days();
+    let (count, singular, plural) = match days {
+        ..=0 => return "hoje".to_owned(),
+        1 => return "ontem".to_owned(),
+        2..=6 => (days, "dia", "dias"),
+        7..=29 => (days / 7, "semana", "semanas"),
+        30..=364 => (days / 30, "mês", "meses"),
+        _ => (days / 365, "ano", "anos"),
+    };
+    format!("há {count} {}", if count == 1 { singular } else { plural })
+}
+
 /// Approximates `String.prototype.localeCompare(_, 'pt')` (ICU): base letters first
 /// (whitespace < punctuation < digits < letters), then accents, then lowercase before uppercase.
 pub fn collate_pt(a: &str, b: &str) -> Ordering {
@@ -139,6 +158,47 @@ mod tests {
         let summer = chrono::Utc.with_ymd_and_hms(2026, 7, 1, 23, 30, 0).unwrap();
         assert_eq!(super::date_time(winter), "17/11/2026, 14:30");
         assert_eq!(super::date_time(summer), "02/07/2026, 00:30");
+    }
+
+    #[test]
+    fn time_ago_counts_lisbon_days_then_weeks_months_and_years() {
+        use chrono::{Duration, TimeZone};
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+        let ago = |days: i64| super::time_ago(now - Duration::days(days), now);
+        assert_eq!(ago(0), "hoje");
+        assert_eq!(ago(1), "ontem");
+        assert_eq!(ago(2), "há 2 dias");
+        assert_eq!(ago(6), "há 6 dias");
+        assert_eq!(ago(7), "há 1 semana");
+        assert_eq!(ago(14), "há 2 semanas");
+        assert_eq!(ago(29), "há 4 semanas");
+        assert_eq!(ago(30), "há 1 mês");
+        assert_eq!(ago(59), "há 1 mês");
+        assert_eq!(ago(60), "há 2 meses");
+        assert_eq!(ago(364), "há 12 meses");
+        assert_eq!(ago(365), "há 1 ano");
+        assert_eq!(ago(800), "há 2 anos");
+        // A clock set back never reads as "in the future".
+        assert_eq!(super::time_ago(now + Duration::days(3), now), "hoje");
+    }
+
+    #[test]
+    fn time_ago_changes_at_lisbon_midnight_not_after_24_hours() {
+        use chrono::TimeZone;
+        // 23:50 in Lisbon (winter, UTC+0) and ten minutes later.
+        let then = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 1, 23, 50, 0)
+            .unwrap();
+        let before = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 1, 23, 59, 0)
+            .unwrap();
+        let after = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 0, 0, 0).unwrap();
+        assert_eq!(super::time_ago(then, before), "hoje");
+        assert_eq!(super::time_ago(then, after), "ontem");
+        // In summer Lisbon is UTC+1: 23:30 UTC is already the next day there.
+        let summer = chrono::Utc.with_ymd_and_hms(2026, 7, 1, 23, 30, 0).unwrap();
+        let noon = chrono::Utc.with_ymd_and_hms(2026, 7, 2, 11, 0, 0).unwrap();
+        assert_eq!(super::time_ago(summer, noon), "hoje");
     }
 
     use super::*;
