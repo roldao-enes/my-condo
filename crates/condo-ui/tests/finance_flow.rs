@@ -217,6 +217,34 @@ fn importing_classifying_charging_and_matching_payments() {
     );
     h.snapshot("37-finances-debt");
 
+    // --- Opening balance: debt carried over from before the app joins the same account.
+    h.click("Saldo transitado");
+    assert_eq!(h.dialog(), "opening");
+    h.backend()
+        .invoke_set_opening_balance(0, 0, "100,00".into());
+    assert_eq!(h.error(), "Selecione um proprietário.");
+    h.backend().invoke_set_opening_balance(1, 0, "abc".into());
+    assert!(!h.error().is_empty());
+    h.snapshot("37b-opening-dialog-error");
+    h.backend()
+        .invoke_set_opening_balance(1, 0, "-100,00".into());
+    assert!(
+        !h.error().is_empty(),
+        "the amount is positive; the type says which way"
+    );
+    h.backend()
+        .invoke_set_opening_balance(1, 0, "100,00".into());
+    assert_eq!(h.dialog(), "", "{}", h.error());
+    assert_eq!(h.notice(), "Saldo transitado registado.");
+    let account = h.backend().get_fin_accounts().row_data(0).unwrap();
+    assert_eq!(account.outstanding.as_str(), money(11768 + 10000));
+    // Choosing "Crédito" for the same account turns it into a credit, which offsets debt.
+    h.click("Saldo transitado");
+    h.backend().invoke_set_opening_balance(1, 1, "50,00".into());
+    assert_eq!(h.dialog(), "", "{}", h.error());
+    let account = h.backend().get_fin_accounts().row_data(0).unwrap();
+    assert_eq!(account.outstanding.as_str(), money(11768 - 5000));
+
     // --- Tags: the remembered expense is there; add, reject a duplicate, edit, remove.
     h.click("Etiquetas");
     // The classified expense and the identified payer were both remembered.

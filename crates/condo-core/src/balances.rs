@@ -16,7 +16,8 @@ pub struct Charge {
     pub unit_label: String,
     pub description: String,
     pub due_date: NaiveDate,
-    /// Positive cents.
+    /// Positive cents. Negative only for an opening credit (an owner who had paid ahead before the
+    /// app took over): it can never be paid, and it offsets the account's debt.
     pub amount: i64,
 }
 
@@ -33,7 +34,8 @@ pub struct ChargeBalance {
     pub charge: Charge,
     pub paid: i64,
     pub outstanding: i64,
-    /// Equal to `outstanding` when the due date is before `today`, otherwise 0.
+    /// Equal to `outstanding` when the due date is before `today`, otherwise 0. A credit is
+    /// negative, so it takes away from the overdue debt it sits beside.
     pub overdue: i64,
 }
 
@@ -51,7 +53,9 @@ pub struct AccountBalance {
     pub charged: i64,
     /// What matched payments have settled of it.
     pub paid: i64,
+    /// What is still owed, net of any opening credit; negative when the owner is in credit.
     pub outstanding: i64,
+    /// Overdue debt net of any opening credit; never negative.
     pub overdue: i64,
 }
 
@@ -114,12 +118,19 @@ pub fn finance_balances(charges: &[Charge], payments: &[Payment], today: NaiveDa
                 });
                 accounts.len() - 1
             });
-        accounts[i].quotas += 1;
-        accounts[i].quotas_paid += usize::from(balance.outstanding <= 0);
-        accounts[i].charged += charge.amount;
-        accounts[i].paid += balance.paid;
+        // A credit is not a quota: it only offsets what is owed.
+        if charge.amount > 0 {
+            accounts[i].quotas += 1;
+            accounts[i].quotas_paid += usize::from(balance.outstanding <= 0);
+            accounts[i].charged += charge.amount;
+            accounts[i].paid += balance.paid;
+        }
         accounts[i].outstanding += balance.outstanding;
         accounts[i].overdue += balance.overdue;
+    }
+
+    for account in &mut accounts {
+        account.overdue = account.overdue.max(0);
     }
 
     Balances {
@@ -242,5 +253,34 @@ mod tests {
         assert_eq!((account.quotas, account.quotas_paid), (4, 2));
         assert_eq!(account.paid, 25_000);
         assert_eq!(account.progress(), Some(0.625));
+    }
+
+    #[test]
+    fn an_opening_credit_offsets_overdue_debt_without_going_below_zero_or_counting_as_a_quota() {
+        let charge = |id, amount, due| Charge {
+            id,
+            owner_id: 1,
+            unit_id: 1,
+            name: "Owner".into(),
+            unit_label: "1A".into(),
+            description: "Quota".into(),
+            due_date: due,
+            amount,
+        };
+        let today = d(2026, 3, 1);
+        let credit = charge(1, -20_000, d(2025, 12, 31));
+        let account =
+            |charges: &[Charge]| finance_balances(charges, &[], today).accounts[0].clone();
+
+        let debt = account(&[credit.clone(), charge(2, 50_000, d(2026, 1, 31))]);
+        assert_eq!((debt.outstanding, debt.overdue), (30_000, 30_000));
+        assert_eq!(
+            (debt.quotas, debt.quotas_paid, debt.charged),
+            (1, 0, 50_000)
+        );
+
+        // More credit than debt: the owner is in credit and nothing is overdue.
+        let ahead = account(&[credit, charge(2, 5_000, d(2026, 1, 31))]);
+        assert_eq!((ahead.outstanding, ahead.overdue), (-15_000, 0));
     }
 }

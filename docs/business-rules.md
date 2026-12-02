@@ -176,8 +176,11 @@ A **tag** is a saved bank-statement name that tells the app how to classify futu
 |---|---|
 | **FIN-14** | A charge belongs to an **account**: an owner **and** a unit. **The person must be, or have been, the owner of that unit.** Residents are never billed. |
 | **FIN-15** | A charge needs a description (1 to 200 characters), a due date and an amount **greater than zero**. |
-| **FIN-16** | Charges are **never edited or deleted** in the app. A charge stays with the owner it was issued to, even after the unit is sold. |
-| **FIN-17** | Charges can be created one by one, or in bulk by issuing the yearly budget (section 4). |
+| **FIN-16** | Charges are **never edited or deleted** in the app (the only exception is correcting an opening balance, FIN-20). A charge stays with the owner it was issued to, even after the unit is sold. |
+| **FIN-17** | Charges can be created one by one, or in bulk by issuing the yearly budget (section 5). |
+| **FIN-18** | **Opening balance (saldo transitado).** What an owner owed, or was owed, when the app took over the condominium (year 0 is **2026**, so the balance is that of 2025 and earlier) is recorded per account as **one charge** flagged `opening`, described "Saldo transitado de anos anteriores" and due **2025-12-31**. Same account rules as FIN-14. In the UI the administrator types a positive amount and picks **Dívida** (owes) or **Crédito** (an owner who paid ahead); the amount is never zero, at most **20,000,000.00 €**. Stored as a positive amount, flagged `opening` and, for a credit, `credit`. |
+| **FIN-19** | **A debt is an ordinary quota**: payments settle it, it is overdue from the start, and automatic allocation (PAY-7) reaches it first because it is the oldest. **A credit can never be paid** (PAY-3) and is not a quota (it is left out of BAL-3 counts and totals charged). It **offsets that account's debt only**: account outstanding and overdue are net of it, overdue never below zero, and an account in credit shows a negative outstanding. |
+| **FIN-20** | **There is at most one opening balance per account.** Setting it again **corrects it** (the one exception to FIN-16) and may turn a debt into a credit or back, except that a debt with payments on it can never go below what was paid nor become a credit. Both actions are audited (`finance.opening_balance_set`, `finance.opening_balance_changed`). It is entered by hand from *Finanças > Saldo transitado*. It does **not create a year** in the year list (REP-7), and stays in every year's list until settled. |
 
 ### 3.4 Identifying income and matching payments
 
@@ -366,6 +369,7 @@ For a quick answer, here are the questions people ask most.
 ### Known gaps (do not assume these exist)
 
 - Changing a password and adding another administrator.
-- Editing or deleting a charge, or a unit, from the UI.
+- Editing or deleting a charge, or a unit, from the UI (an opening balance can be corrected, FIN-20).
+- Importing opening balances from a file. They are entered one account at a time.
 - Code signing and notarisation, and a Windows installer.
 - Per-owner shares by floor area or permilage. The budget is split **equally**. (Portuguese condominiums often split by *permilagem*. If that is needed it is a new rule, not a tweak of BUD-4.)

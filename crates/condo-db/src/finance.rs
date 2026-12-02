@@ -21,6 +21,13 @@ use crate::error::{text, ServiceError, ServiceResult};
 use crate::write_tx;
 
 pub const MAX_STATEMENT_BYTES: usize = 2 * 1024 * 1024;
+/// Description of every opening-balance charge.
+pub const OPENING_DESCRIPTION: &str = "Saldo transitado de anos anteriores";
+/// The day before year 0 (2026): carried-over debt falls due then, so it belongs to no year the
+/// app manages, is always the oldest charge and is overdue from the first day.
+pub const OPENING_DUE_DATE: &str = "2025-12-31";
+/// Same ceiling as one bank movement (FIN-5).
+const MAX_OPENING_BALANCE: i64 = 2_000_000_000;
 const NO_RELATIONSHIP: &str = "A pessoa indicada não é proprietária desta fração.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,12 +224,13 @@ pub struct FinanceData {
     pub tags: Vec<TagView>,
 }
 
-/// The years that have any bank movement, quota or announcement, oldest first.
+/// The years that have any bank movement, quota or announcement, oldest first. An opening
+/// balance (dated the day before year 0) does not make a year of its own.
 pub fn years(conn: &Connection) -> rusqlite::Result<Vec<i32>> {
     conn.prepare(
         "SELECT DISTINCT CAST(substr(d, 1, 4) AS INTEGER) AS y FROM (
            SELECT date AS d FROM finance_transactions
-           UNION ALL SELECT due_date FROM finance_charges
+           UNION ALL SELECT due_date FROM finance_charges WHERE opening = 0
            UNION ALL SELECT created_at FROM announcements
          ) ORDER BY y",
     )?
@@ -235,7 +243,7 @@ pub fn ledger(conn: &Connection) -> rusqlite::Result<(Vec<Charge>, Vec<Payment>)
     let charges = conn
         .prepare(
             "SELECT c.id, c.owner_id, c.unit_id, r.name, u.label, c.description, c.due_date,
-                    c.amount
+                    CASE c.credit WHEN 1 THEN -c.amount ELSE c.amount END
                FROM finance_charges c
                JOIN people r ON r.id = c.owner_id
                JOIN units u ON u.id = c.unit_id
@@ -692,6 +700,100 @@ pub fn create_charge(
     Ok(charge_id)
 }
 
+/// Records (or corrects) what an account owed, or was owed, when the app took over: positive
+/// `amount` cents of debt, negative of credit (an owner who had paid ahead). It is one charge,
+/// flagged as the opening balance and due on [`OPENING_DUE_DATE`], so payments settle a debt, the
+/// oldest-first automatic allocation reaches it first and it is overdue from the start. A credit
+/// is held as a positive amount with `credit = 1`, is never paid, and offsets the account's debt.
+///
+/// There is one per account. Setting it again changes the amount (and may turn a debt into a
+/// credit or back), but a debt can never go below what payments already settled of it. Returns
+/// the charge id.
+pub fn set_opening_balance(
+    conn: &mut Connection,
+    actor_id: i64,
+    owner_id: i64,
+    unit_id: i64,
+    amount: i64,
+) -> ServiceResult<i64> {
+    if amount == 0 || amount.abs() > MAX_OPENING_BALANCE {
+        return Err(ServiceError::InvalidInput(
+            "Indique um saldo transitado diferente de zero, até 20.000.000,00 € (negativo se o proprietário tem crédito)."
+                .into(),
+        ));
+    }
+    let credit = i64::from(amount < 0);
+    let cents = amount.abs();
+    let tx = write_tx(conn)?;
+    if !account_exists(&tx, owner_id, unit_id)? {
+        return Err(ServiceError::Rejected(NO_RELATIONSHIP.into()));
+    }
+    let existing: Option<(i64, i64, i64)> = tx
+        .query_row(
+            "SELECT id, amount, credit FROM finance_charges
+              WHERE owner_id = ?1 AND unit_id = ?2 AND opening = 1",
+            [owner_id, unit_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let charge_id = match existing {
+        Some((id, previous, previous_credit)) => {
+            let paid = paid_total(&tx, "charge_id", id)?;
+            if paid > 0 && (credit == 1 || cents < paid) {
+                return Err(ServiceError::Rejected(
+                    "Já foram associados pagamentos a este saldo; o valor não pode ser inferior ao que já foi pago."
+                        .into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE finance_charges SET amount = ?1, credit = ?2 WHERE id = ?3",
+                params![cents, credit, id],
+            )?;
+            let signed = |credit: i64, cents: i64| if credit == 1 { -cents } else { cents };
+            audit_events::record(
+                &tx,
+                actor_id,
+                "finance.opening_balance_changed",
+                "charge",
+                id,
+                Some(&json!({
+                    "ownerId": owner_id, "unitId": unit_id,
+                    "previousAmount": signed(previous_credit, previous), "amount": amount,
+                })),
+            )?;
+            id
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO finance_charges
+                   (owner_id, unit_id, description, due_date, amount, created_by, opening, credit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                params![
+                    owner_id,
+                    unit_id,
+                    OPENING_DESCRIPTION,
+                    OPENING_DUE_DATE,
+                    cents,
+                    actor_id,
+                    credit
+                ],
+            )?;
+            let id = tx.last_insert_rowid();
+            audit_events::record(
+                &tx,
+                actor_id,
+                "finance.opening_balance_set",
+                "charge",
+                id,
+                Some(&json!({ "ownerId": owner_id, "unitId": unit_id, "amount": amount })),
+            )?;
+            id
+        }
+    };
+    tx.commit()?;
+    Ok(charge_id)
+}
+
 fn paid_total(tx: &Transaction, column: &str, id: i64) -> rusqlite::Result<i64> {
     // `column` is one of two fixed identifiers below, never user input.
     tx.query_row(
@@ -723,7 +825,8 @@ pub fn allocate(
         .optional()?;
     let charge: Option<(i64, i64, i64)> = tx
         .query_row(
-            "SELECT amount, owner_id, unit_id FROM finance_charges WHERE id = ?1",
+            "SELECT CASE credit WHEN 1 THEN 0 ELSE amount END, owner_id, unit_id
+               FROM finance_charges WHERE id = ?1",
             [charge_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -867,7 +970,7 @@ pub fn auto_allocate(
         // (quota, cents still owed), oldest due date first.
         let open: Vec<(i64, i64)> = tx
             .prepare(
-                "SELECT c.id, c.amount - COALESCE((SELECT SUM(amount) FROM finance_payments
+                "SELECT c.id, CASE c.credit WHEN 1 THEN 0 ELSE c.amount END - COALESCE((SELECT SUM(amount) FROM finance_payments
                                                      WHERE charge_id = c.id), 0)
                    FROM finance_charges c
                   WHERE c.owner_id = ?1 AND c.unit_id = ?2

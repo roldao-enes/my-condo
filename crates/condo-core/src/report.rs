@@ -147,7 +147,8 @@ fn build_report(
     let expenses: i64 = recorded.iter().map(|t| -t.amount.min(0)).sum();
     let paid: i64 = matched.iter().map(|p| p.amount).sum();
     let outstanding: i64 = balances.charges.iter().map(|c| c.outstanding).sum();
-    let overdue: i64 = balances.charges.iter().map(|c| c.overdue).sum();
+    // Per account, so an opening credit offsets its owner's debt but never another's.
+    let overdue: i64 = balances.accounts.iter().map(|a| a.overdue).sum();
 
     let row = |label: &str, value: String| vec![label.to_owned(), value];
     let totals = table(

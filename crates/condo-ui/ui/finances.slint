@@ -160,6 +160,15 @@ export component FinancesPage inherits VerticalLayout {
         }
 
         AppButton {
+            text: "Saldo transitado";
+            icon: Icons.plus;
+            enabled: Backend.fin-can-charge;
+            clicked => {
+                Backend.open-opening();
+            }
+        }
+
+        AppButton {
             kind: "primary";
             text: "Importar extrato";
             icon: Icons.file-up;
@@ -1065,6 +1074,50 @@ export component ChargeDialog inherits Modal {
         submit-text: "Registar quota";
         submit => {
             Backend.create-charge(account.current-index, description.text, due.text, amount.text);
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+}
+
+export component OpeningDialog inherits Modal {
+    title: "Saldo transitado";
+    close => {
+        Backend.close-dialog();
+    }
+
+    Text {
+        wrap: word-wrap;
+        color: Theme.muted;
+        text: "Saldo que o proprietário trazia de 2025 e anos anteriores, quando o condomínio ainda não era gerido nesta aplicação. Escolha «Dívida» se deve ao condomínio ou «Crédito» se pagou adiantado. Fica como uma quota de 31/12/2025; voltar a registar o mesmo proprietário corrige o valor.";
+    }
+
+    account := SelectField {
+        label: "Proprietário / fração";
+        model: Backend.account-options;
+    }
+
+    kind := SelectField {
+        label: "Tipo de saldo";
+        model: ["Dívida (deve ao condomínio)", "Crédito (pagou adiantado)"];
+    }
+
+    amount := TextField {
+        label: "Montante (EUR)";
+        placeholder: "0,00";
+        accepted => {
+            Backend.set-opening-balance(account.current-index, kind.current-index, self.text);
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Registar saldo";
+        submit => {
+            Backend.set-opening-balance(account.current-index, kind.current-index, amount.text);
         }
         cancel => {
             Backend.close-dialog();

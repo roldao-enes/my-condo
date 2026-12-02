@@ -34,6 +34,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_owner_and_resident.sql"),
     include_str!("../migrations/0004_providers.sql"),
     include_str!("../migrations/0005_budget.sql"),
+    include_str!("../migrations/0006_opening_balance.sql"),
+    include_str!("../migrations/0007_opening_credit.sql"),
 ];
 
 /// The schema version this build creates and understands.
