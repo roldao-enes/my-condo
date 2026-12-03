@@ -14,10 +14,28 @@ export component Shell inherits Rectangle {
         year-select.current-index = root.year-index;
     }
 
+    // Sidebar shows only the icons when collapsed.
+    in-out property <bool> collapsed: false;
+    // Tooltip shown next to a nav item whose label is hidden.
+    property <bool> tip-visible: false;
+    property <string> tip-text;
+    property <length> tip-y;
+    function toggle() {
+        root.tip-visible = false;
+        root.collapsed = !root.collapsed;
+    }
+    function tip(visible: bool, y: length, text: string) {
+        root.tip-visible = visible;
+        root.tip-y = y - root.absolute-position.y;
+        root.tip-text = text;
+    }
+
     HorizontalLayout {
         // --- Sidebar -------------------------------------------------------------------
         Rectangle {
-            width: 248px;
+            width: root.collapsed ? 72px : 248px;
+            animate width { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
+            clip: true;
             background: Theme.surface;
             border-width: 0px;
 
@@ -28,7 +46,7 @@ export component Shell inherits Rectangle {
             }
 
             VerticalLayout {
-                padding: 24px;
+                padding: root.collapsed ? 16px : 24px;
                 spacing: 8px;
 
                 HorizontalLayout {
@@ -39,6 +57,33 @@ export component Shell inherits Rectangle {
                         height: 40px;
                         border-radius: 9px;
                         background: Theme.green;
+                        accessible-role: button;
+                        accessible-label: root.collapsed ? "Expandir menu" : "Recolher menu";
+                        accessible-action-default => {
+                            root.toggle();
+                        }
+                        logo-focus := FocusScope {
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == " " {
+                                    root.toggle();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 9px;
+                            border-width: logo-focus.has-focus ? 2px : 0px;
+                            border-color: Theme.text;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => {
+                                root.toggle();
+                            }
+                        }
                         Icon {
                             source: Icons.building;
                             tint: Theme.on-green;
@@ -50,17 +95,20 @@ export component Shell inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
+                        width: 150px;
+                        opacity: root.collapsed ? 0 : 1;
+                        animate opacity { duration: 140ms; easing: ease-out; }
                         HorizontalLayout {
                             spacing: 0px;
                             alignment: start;
-                            SelectableText {
+                            Text {
                                 text: "meu";
                                 font-size: 18px;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
 
-                            SelectableText {
+                            Text {
                                 text: "condomínio";
                                 font-size: 18px;
                                 font-weight: 300;
@@ -68,7 +116,7 @@ export component Shell inherits Rectangle {
                             }
                         }
 
-                        SelectableText {
+                        Text {
                             text: "ESPAÇO DE GESTÃO";
                             font-size: 10px;
                             font-weight: 600;
@@ -77,7 +125,9 @@ export component Shell inherits Rectangle {
                     }
                 }
 
-                SelectableText {
+                Text {
+                    opacity: root.collapsed ? 0 : 1;
+                    animate opacity { duration: 140ms; easing: ease-out; }
                     text: "PRINCIPAL";
                     font-size: 11px;
                     font-weight: 700;
@@ -85,6 +135,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.dashboard;
                     text: "Visão geral";
                     active: Backend.page == "overview";
@@ -94,6 +148,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.door;
                     text: "Frações";
                     active: Backend.page == "units";
@@ -103,6 +161,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.users;
                     text: "Pessoas";
                     active: Backend.page == "people";
@@ -112,6 +174,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.wallet;
                     text: "Finanças";
                     active: Backend.page == "finances";
@@ -121,6 +187,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.briefcase;
                     text: "Fornecedores";
                     active: Backend.page == "providers";
@@ -130,6 +200,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.note;
                     text: "Notas";
                     active: Backend.page == "notes";
@@ -139,6 +213,10 @@ export component Shell inherits Rectangle {
                 }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.mail;
                     text: "Comunicados";
                     active: Backend.page == "announcements" || Backend.page == "announcement";
@@ -150,6 +228,10 @@ export component Shell inherits Rectangle {
                 Rectangle { }
 
                 NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.settings;
                     text: "Definições";
                     active: Backend.page == "settings";
@@ -164,31 +246,50 @@ export component Shell inherits Rectangle {
                     background: Theme.border;
                 }
 
+                // One row for both states: the avatar and the name shrink away (and fade) until only
+                // the logout button is left, instead of swapping between two layouts.
                 HorizontalLayout {
-                    spacing: 10px;
+                    property <float> open: root.collapsed ? 0 : 1;
+                    animate open { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
                     padding-top: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        Avatar {
-                            initials: Backend.user-initials;
+                    padding-left: root.collapsed ? 2px : 0px;
+                    animate padding-left { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
+                    spacing: 0px;
+                    Rectangle {
+                        width: max(0.0, parent.open) * 46px;
+                        clip: true;
+                        opacity: root.collapsed ? 0 : 1;
+                        animate opacity { duration: 140ms; easing: ease-out; }
+                        VerticalLayout {
+                            alignment: center;
+                            Avatar {
+                                initials: Backend.user-initials;
+                            }
                         }
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: Backend.user-name;
-                            font-size: 14px;
-                            font-weight: 600;
-                            color: Theme.text;
-                            overflow: elide;
-                        }
+                    Rectangle {
+                        width: max(0.0, parent.open) * 118px;
+                        clip: true;
+                        opacity: root.collapsed ? 0 : 1;
+                        animate opacity { duration: 140ms; easing: ease-out; }
+                        VerticalLayout {
+                            alignment: center;
+                            width: 108px;
+                            x: 0px;
+                            Text {
+                                text: Backend.user-name;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                overflow: elide;
+                            }
 
-                        SelectableText {
-                            text: "Administrador";
-                            font-size: 12px;
-                            color: Theme.muted;
+                            Text {
+                                text: "Administrador";
+                                font-size: 12px;
+                                color: Theme.muted;
+                            }
                         }
                     }
 
@@ -219,7 +320,7 @@ export component Shell inherits Rectangle {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        SelectableText {
+                        Text {
                             text: "O meu condomínio  /  " + Backend.page-label;
                             font-size: 14px;
                             color: Theme.muted;
@@ -315,6 +416,27 @@ export component Shell inherits Rectangle {
 
                 @children
             }
+        }
+    }
+
+    // Tooltip for the collapsed sidebar; drawn here because the sidebar clips its children.
+    Rectangle {
+        x: 72px - 6px;
+        y: root.tip-y + (46px - self.height) / 2;
+        height: 32px;
+        width: tip-label.preferred-width + 24px;
+        border-radius: 6px;
+        background: Theme.text;
+        opacity: root.tip-visible && root.collapsed ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 120ms; }
+        tip-label := Text {
+            x: 12px;
+            text: root.tip-text;
+            font-size: 13px;
+            color: Theme.surface;
+            vertical-alignment: center;
+            height: parent.height;
         }
     }
 
