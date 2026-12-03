@@ -899,7 +899,15 @@ export component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <bool> active: false;
+    // Icon only: the label is hidden (it is still the accessible label).
+    in property <bool> collapsed: false;
     callback clicked();
+    // Hover started/ended, only reported while the label is hidden so the shell can show a tooltip.
+    callback hover-changed(bool, length, string);
+    out property <bool> hovered: touch.has-hover;
+    changed hovered => {
+        root.hover-changed(root.hovered && root.collapsed, root.absolute-position.y, root.text);
+    }
     height: 46px;
     border-radius: Theme.radius;
     background: root.active ? Theme.green-soft : (touch.has-hover ? Theme.surface-alt : transparent);
@@ -911,7 +919,8 @@ export component NavItem inherits Rectangle {
         root.clicked();
     }
     HorizontalLayout {
-        padding-left: 12px;
+        padding-left: root.collapsed ? max(0px, (root.width - 19px) / 2) : 10.5px;
+        animate padding-left { duration: 180ms; easing: ease-out; }
         padding-right: 12px;
         spacing: 12px;
         VerticalLayout {
@@ -925,7 +934,13 @@ export component NavItem inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
+            // Fixed width so the label does not reflow while the sidebar resizes; the sidebar clips it.
+            width: 160px;
+            opacity: root.collapsed ? 0 : 1;
+            animate opacity { duration: 140ms; easing: ease-out; }
             Text {
+                overflow: clip;
+                wrap: no-wrap;
                 text: root.text;
                 font-size: 15px;
                 font-weight: root.active ? 700 : 500;
