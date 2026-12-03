@@ -1,6 +1,66 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ListView, ScrollView } from "std-widgets.slint";
+
+// A scroll area whose bar only shows while the pointer is over it (or the bar is being dragged),
+// and which keeps a gutter between the content and the bar. Used in place of the std-widgets
+// ScrollView/ListView so the whole app scrolls the same way.
+export component ScrollView inherits Rectangle {
+    in property <length> content-width <=> fl.content-width;
+    in property <length> content-height <=> fl.content-height;
+    in-out property <length> content-y <=> fl.content-y;
+    in property <length> gutter: 18px;
+    out property <length> visible-width: fl.width;
+    out property <length> visible-height: fl.height;
+
+    property <length> range: max(0px, fl.content-height - fl.height);
+    property <length> thumb-h: min(fl.height, max(36px, fl.height * fl.height / max(1px, fl.content-height)));
+    property <length> thumb-y: root.range > 0 ? (-fl.content-y / root.range) * (fl.height - root.thumb-h) : 0px;
+    property <length> grab;
+    property <bool> shown: root.range > 0 && (hover.has-hover || thumb.pressed);
+
+    hover := TouchArea {
+        fl := Flickable {
+            width: root.width - root.gutter;
+            @children
+        }
+
+        Rectangle {
+            x: root.width - 12px;
+            y: 0px;
+            width: 6px;
+            height: root.height;
+            opacity: root.shown ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: 160ms; easing: ease-out; }
+            Rectangle {
+                y: root.thumb-y;
+                height: root.thumb-h;
+                border-radius: 3px;
+                background: thumb.pressed || thumb.has-hover ? Theme.muted : Theme.border;
+                animate background { duration: 120ms; }
+            }
+
+            thumb := TouchArea {
+                y: root.thumb-y;
+                height: root.thumb-h;
+                mouse-cursor: MouseCursor.default;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down {
+                        root.grab = self.mouse-y;
+                    }
+                }
+                moved => {
+                    if root.range > 0 {
+                        let top = clamp(root.thumb-y + self.mouse-y - root.grab, 0px, fl.height - root.thumb-h);
+                        fl.content-y = -(top / (fl.height - root.thumb-h)) * root.range;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ListView inherits ScrollView { }
 
 // Read-only text the user can select with the mouse and copy (Cmd/Ctrl+C). Use for content, not for control labels.
 export component SelectableText inherits TextInput {
@@ -451,7 +511,7 @@ export component Notice inherits Rectangle {
     drop-shadow-color: Theme.shadow-md;
     drop-shadow-offset-y: 8px;
     opacity: root.appear;
-    animate appear { duration: 280ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+    animate appear { duration: 220ms; easing: cubic-bezier(0.34, 1.4, 0.64, 1); }
     init => {
         root.appear = 1;
     }
@@ -506,7 +566,7 @@ export component FadeIn inherits Rectangle {
     property <float> appear: 0;
     opacity: root.appear;
     y: (1 - root.appear) * 10px;
-    animate appear { duration: 260ms; easing: ease-out; }
+    animate appear { duration: 220ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
     init => {
         root.appear = 1;
     }
@@ -548,7 +608,7 @@ export component Modal inherits Rectangle {
     accessible-label: root.title;
 
     property <float> appear: 0;
-    animate appear { duration: 240ms; easing: ease-out; }
+    animate appear { duration: 200ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
     init => {
         root.appear = 1;
     }
@@ -584,7 +644,7 @@ export component Modal inherits Rectangle {
 
             content := VerticalLayout {
                 padding: 32px;
-                padding-right: 20px;
+                padding-right: 14px;
                 spacing: 20px;
                 header := HorizontalLayout {
                     padding-right: 12px;
@@ -611,9 +671,9 @@ export component Modal inherits Rectangle {
                     content-height: body.preferred-height;
                     body := VerticalLayout {
                         x: 0px;
-                        // A fixed gutter for the scrollbar (the card's right padding is
-                        // smaller by as much, so a dialog that fits looks the same).
-                        width: scroll.visible-width - 12px;
+                        // The scroll area keeps its own gutter for the bar (the card's right
+                        // padding is smaller by as much, so a dialog that fits looks the same).
+                        width: scroll.visible-width;
                         spacing: 20px;
                         @children
                     }
@@ -920,7 +980,7 @@ export component NavItem inherits Rectangle {
     }
     HorizontalLayout {
         padding-left: root.collapsed ? max(0px, (root.width - 19px) / 2) : 10.5px;
-        animate padding-left { duration: 180ms; easing: ease-out; }
+        animate padding-left { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
         padding-right: 12px;
         spacing: 12px;
         VerticalLayout {

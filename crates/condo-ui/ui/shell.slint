@@ -34,7 +34,7 @@ export component Shell inherits Rectangle {
         // --- Sidebar -------------------------------------------------------------------
         Rectangle {
             width: root.collapsed ? 72px : 248px;
-            animate width { duration: 180ms; easing: ease-out; }
+            animate width { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
             clip: true;
             background: Theme.surface;
             border-width: 0px;
@@ -233,13 +233,14 @@ export component Shell inherits Rectangle {
                 // One row for both states: the avatar and the name shrink away (and fade) until only
                 // the logout button is left, instead of swapping between two layouts.
                 HorizontalLayout {
+                    property <float> open: root.collapsed ? 0 : 1;
+                    animate open { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
                     padding-top: 10px;
                     padding-left: root.collapsed ? 2px : 0px;
-                    animate padding-left { duration: 180ms; easing: ease-out; }
+                    animate padding-left { duration: 170ms; easing: cubic-bezier(0.34, 1.35, 0.64, 1); }
                     spacing: 0px;
                     Rectangle {
-                        width: root.collapsed ? 0px : 46px;
-                        animate width { duration: 180ms; easing: ease-out; }
+                        width: max(0.0, parent.open) * 46px;
                         clip: true;
                         opacity: root.collapsed ? 0 : 1;
                         animate opacity { duration: 140ms; easing: ease-out; }
@@ -252,8 +253,7 @@ export component Shell inherits Rectangle {
                     }
 
                     Rectangle {
-                        width: root.collapsed ? 0px : 118px;
-                        animate width { duration: 180ms; easing: ease-out; }
+                        width: max(0.0, parent.open) * 118px;
                         clip: true;
                         opacity: root.collapsed ? 0 : 1;
                         animate opacity { duration: 140ms; easing: ease-out; }
