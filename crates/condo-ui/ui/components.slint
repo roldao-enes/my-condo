@@ -194,6 +194,22 @@ export component IconButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
     }
 
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: focus.has-focus ? 2px : 0px;
+        border-color: Theme.green;
+    }
+
     touch := TouchArea {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
@@ -1007,6 +1023,24 @@ export component NavItem inherits Rectangle {
                 color: root.active ? Theme.green-text : Theme.text;
             }
         }
+    }
+
+    // Tab reaches the item, Enter or Space opens it.
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Keyboard focus ring (drawn over the item, inside its edge).
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: focus.has-focus ? 2px : 0px;
+        border-color: Theme.green;
     }
 
     touch := TouchArea {

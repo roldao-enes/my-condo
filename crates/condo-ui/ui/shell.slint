@@ -62,6 +62,22 @@ export component Shell inherits Rectangle {
                         accessible-action-default => {
                             root.toggle();
                         }
+                        logo-focus := FocusScope {
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == " " {
+                                    root.toggle();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 9px;
+                            border-width: logo-focus.has-focus ? 2px : 0px;
+                            border-color: Theme.text;
+                        }
+
                         TouchArea {
                             mouse-cursor: MouseCursor.pointer;
                             clicked => {
@@ -85,14 +101,14 @@ export component Shell inherits Rectangle {
                         HorizontalLayout {
                             spacing: 0px;
                             alignment: start;
-                            SelectableText {
+                            Text {
                                 text: "meu";
                                 font-size: 18px;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
 
-                            SelectableText {
+                            Text {
                                 text: "condomínio";
                                 font-size: 18px;
                                 font-weight: 300;
@@ -100,7 +116,7 @@ export component Shell inherits Rectangle {
                             }
                         }
 
-                        SelectableText {
+                        Text {
                             text: "ESPAÇO DE GESTÃO";
                             font-size: 10px;
                             font-weight: 600;
@@ -109,7 +125,7 @@ export component Shell inherits Rectangle {
                     }
                 }
 
-                SelectableText {
+                Text {
                     opacity: root.collapsed ? 0 : 1;
                     animate opacity { duration: 140ms; easing: ease-out; }
                     text: "PRINCIPAL";
@@ -269,7 +285,7 @@ export component Shell inherits Rectangle {
                                 overflow: elide;
                             }
 
-                            SelectableText {
+                            Text {
                                 text: "Administrador";
                                 font-size: 12px;
                                 color: Theme.muted;
@@ -304,7 +320,7 @@ export component Shell inherits Rectangle {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        SelectableText {
+                        Text {
                             text: "O meu condomínio  /  " + Backend.page-label;
                             font-size: 14px;
                             color: Theme.muted;
