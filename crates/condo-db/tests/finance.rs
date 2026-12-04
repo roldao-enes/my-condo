@@ -522,7 +522,9 @@ fn an_opening_balance_is_one_ordinary_charge_per_account_that_can_be_corrected()
     let (mut conn, user) = world();
     let (unit, owner) = unit_with_owner(&mut conn, user);
 
-    let id = finance::set_opening_balance(&mut conn, user, owner, unit, 45_000).unwrap();
+    let id = finance::set_opening_balance(&mut conn, user, owner, unit, 45_000)
+        .unwrap()
+        .unwrap();
     let (due, amount, opening): (String, i64, bool) = conn
         .query_row(
             "SELECT due_date, amount, opening FROM finance_charges WHERE id = ?1",
@@ -538,7 +540,7 @@ fn an_opening_balance_is_one_ordinary_charge_per_account_that_can_be_corrected()
     // Setting it again corrects the same charge instead of adding a second one.
     assert_eq!(
         finance::set_opening_balance(&mut conn, user, owner, unit, 50_000).unwrap(),
-        id
+        Some(id)
     );
     assert_eq!(count(&conn, "finance_charges"), 1);
     let actions: Vec<String> = conn
@@ -572,7 +574,7 @@ fn an_opening_balance_is_one_ordinary_charge_per_account_that_can_be_corrected()
 fn an_opening_balance_needs_a_real_owner_and_a_sensible_amount() {
     let (mut conn, user) = world();
     let (unit, owner) = unit_with_owner(&mut conn, user);
-    for bad in [0, 2_000_000_001, -2_000_000_001] {
+    for bad in [2_000_000_001, -2_000_000_001] {
         assert!(matches!(
             finance::set_opening_balance(&mut conn, user, owner, unit, bad),
             Err(ServiceError::InvalidInput(_))
@@ -583,6 +585,39 @@ fn an_opening_balance_needs_a_real_owner_and_a_sensible_amount() {
         Err(ServiceError::Rejected(_))
     ));
     assert_eq!(count(&conn, "finance_charges"), 0);
+}
+
+#[test]
+fn a_zero_opening_balance_is_allowed_and_clears_what_was_carried_over() {
+    let (mut conn, user) = world();
+    let (unit, owner) = unit_with_owner(&mut conn, user);
+    // Nothing to carry over and nothing recorded: allowed, writes nothing.
+    assert_eq!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, 0).unwrap(),
+        None
+    );
+    assert_eq!(count(&conn, "finance_charges"), 0);
+    // A recorded debt is cleared by a zero balance, and can be set again afterwards.
+    finance::set_opening_balance(&mut conn, user, owner, unit, 45_000).unwrap();
+    assert_eq!(count(&conn, "finance_charges"), 1);
+    assert_eq!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, 0).unwrap(),
+        None
+    );
+    assert_eq!(count(&conn, "finance_charges"), 0);
+    let cleared: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM audit_events WHERE action = 'finance.opening_balance_cleared'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cleared, 1);
+    assert!(
+        finance::set_opening_balance(&mut conn, user, owner, unit, -2_000)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -597,7 +632,9 @@ fn opening_balances_do_not_add_a_year_of_their_own() {
 fn an_opening_credit_offsets_the_debt_of_its_own_account_only() {
     let (mut conn, user) = world();
     let (unit, owner) = unit_with_owner(&mut conn, user);
-    let credit = finance::set_opening_balance(&mut conn, user, owner, unit, -20_000).unwrap();
+    let credit = finance::set_opening_balance(&mut conn, user, owner, unit, -20_000)
+        .unwrap()
+        .unwrap();
     finance::create_charge(
         &mut conn,
         user,
@@ -891,7 +928,9 @@ fn finds_other_unlinked_expenses_with_the_same_name_and_links_them_in_bulk() {
 fn income_covers_the_opening_debt_before_the_quotas_that_follow() {
     let (mut conn, user) = world();
     let (unit, owner) = unit_with_owner(&mut conn, user);
-    let opening = finance::set_opening_balance(&mut conn, user, owner, unit, 30_000).unwrap();
+    let opening = finance::set_opening_balance(&mut conn, user, owner, unit, 30_000)
+        .unwrap()
+        .unwrap();
     let current = quota(&mut conn, user, unit, owner, d(2026, 3, 31), 10_000);
     import(
         &mut conn,
@@ -952,4 +991,274 @@ fn one_account_income_never_covers_another_accounts_quotas() {
     // Moving the payer moves what it covers.
     finance::identify(&mut conn, user, tx, Some(other), Some(other_unit), false).unwrap();
     assert_eq!((paid_on(&conn, mine), paid_on(&conn, theirs)), (0, 10_000));
+}
+
+// --- One transfer that pays for several units (a split income) -------------------------------
+
+/// The owner also owns a second unit "1B"; returns its id.
+fn second_unit(conn: &mut Connection, user: i64, owner: i64) -> i64 {
+    let unit = residency::create_unit(conn, user, "1B", "1").unwrap();
+    residency::assign(
+        conn,
+        user,
+        &Placement {
+            unit_id: unit,
+            person: PersonRef::Existing(owner),
+            role: UnitRole::Owner,
+            start_date: d(2025, 1, 1),
+        },
+        d(TODAY.0, TODAY.1, TODAY.2),
+    )
+    .unwrap();
+    unit
+}
+
+fn share(owner_id: i64, unit_id: i64, amount: i64) -> finance::ShareInput {
+    finance::ShareInput {
+        owner_id,
+        unit_id,
+        amount,
+    }
+}
+
+fn account_of(conn: &Connection, owner: i64, unit: i64) -> condo_core::balances::AccountBalance {
+    let (charges, credits) = finance::ledger(conn).unwrap();
+    condo_core::balances::finance_balances(&charges, &credits, d(TODAY.0, TODAY.1, TODAY.2))
+        .accounts
+        .into_iter()
+        .find(|a| a.owner_id == owner && a.unit_id == unit)
+        .unwrap()
+}
+
+#[test]
+fn a_split_income_pays_each_unit_its_own_quotas_and_nothing_more() {
+    let (mut conn, user) = world();
+    let (unit_a, owner) = unit_with_owner(&mut conn, user);
+    let unit_b = second_unit(&mut conn, user, owner);
+    quota(&mut conn, user, unit_a, owner, d(2025, 2, 28), 10_000);
+    quota(&mut conn, user, unit_b, owner, d(2025, 2, 28), 8_000);
+    import(
+        &mut conn,
+        user,
+        "2025-03-03\t2025-03-03\tTR Owner\t180\t5000",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+
+    finance::identify_split(
+        &mut conn,
+        user,
+        tx,
+        &[share(owner, unit_a, 10_000), share(owner, unit_b, 8_000)],
+    )
+    .unwrap();
+    for unit in [unit_a, unit_b] {
+        assert_eq!(account_of(&conn, owner, unit).outstanding, 0, "unit {unit}");
+    }
+    // The movement itself has no owner or unit; its shares say who paid.
+    let (single, shares): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT owner_id, (SELECT count(*) FROM finance_income_shares) FROM finance_transactions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((single, shares), (None, 2));
+    let view = &finance::list(&conn).unwrap().transactions[0];
+    assert!(view.is_split() && view.is_identified());
+    assert_eq!(
+        count(&conn, "audit_events WHERE action = 'finance.income_split'"),
+        1
+    );
+}
+
+#[test]
+fn a_part_larger_than_a_unit_owes_is_credit_for_that_unit_only() {
+    let (mut conn, user) = world();
+    let (unit_a, owner) = unit_with_owner(&mut conn, user);
+    let unit_b = second_unit(&mut conn, user, owner);
+    quota(&mut conn, user, unit_a, owner, d(2025, 2, 28), 10_000);
+    quota(&mut conn, user, unit_b, owner, d(2025, 2, 28), 10_000);
+    import(
+        &mut conn,
+        user,
+        "2025-03-03\t2025-03-03\tTR Owner\t200\t5000",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+    finance::identify_split(
+        &mut conn,
+        user,
+        tx,
+        &[share(owner, unit_a, 15_000), share(owner, unit_b, 5_000)],
+    )
+    .unwrap();
+    assert_eq!(account_of(&conn, owner, unit_a).outstanding, -5_000);
+    assert_eq!(account_of(&conn, owner, unit_b).outstanding, 5_000);
+}
+
+#[test]
+fn a_split_must_add_up_and_use_real_owners_of_different_units() {
+    let (mut conn, user) = world();
+    let (unit_a, owner) = unit_with_owner(&mut conn, user);
+    let unit_b = second_unit(&mut conn, user, owner);
+    let stranger_unit = residency::create_unit(&mut conn, user, "9Z", "9").unwrap();
+    import(
+        &mut conn,
+        user,
+        "2025-03-03\t2025-03-03\tTR Owner\t100\t5000",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+    let refused = |conn: &mut Connection, shares: &[finance::ShareInput]| {
+        let result = finance::identify_split(conn, user, tx, shares);
+        assert!(result.is_err(), "{shares:?}");
+        assert_eq!(count(conn, "finance_income_shares"), 0, "nothing was saved");
+        result.unwrap_err()
+    };
+    // Not adding up (short and over), one part, a zero part, the same unit twice.
+    for shares in [
+        vec![share(owner, unit_a, 6_000), share(owner, unit_b, 3_000)],
+        vec![share(owner, unit_a, 6_000), share(owner, unit_b, 5_000)],
+        vec![share(owner, unit_a, 10_000)],
+        vec![share(owner, unit_a, 10_000), share(owner, unit_b, 0)],
+        vec![share(owner, unit_a, 5_000), share(owner, unit_a, 5_000)],
+    ] {
+        assert!(matches!(
+            refused(&mut conn, &shares),
+            ServiceError::InvalidInput(_)
+        ));
+    }
+    // Someone who never owned the unit.
+    assert!(matches!(
+        refused(
+            &mut conn,
+            &[
+                share(owner, unit_a, 5_000),
+                share(owner, stranger_unit, 5_000)
+            ]
+        ),
+        ServiceError::Rejected(_)
+    ));
+    // Only income can be split.
+    import(&mut conn, user, "2025-03-04\t2025-03-04\tFee\t-10\t4990").unwrap();
+    let expense: i64 = conn
+        .query_row(
+            "SELECT id FROM finance_transactions WHERE amount < 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(matches!(
+        finance::identify_split(
+            &mut conn,
+            user,
+            expense,
+            &[share(owner, unit_a, 500), share(owner, unit_b, 500)]
+        ),
+        Err(ServiceError::NotFound(_))
+    ));
+}
+
+#[test]
+fn linking_to_one_account_replaces_a_split_and_a_split_replaces_a_single_link() {
+    let (mut conn, user) = world();
+    let (unit_a, owner) = unit_with_owner(&mut conn, user);
+    let unit_b = second_unit(&mut conn, user, owner);
+    quota(&mut conn, user, unit_a, owner, d(2025, 2, 28), 10_000);
+    quota(&mut conn, user, unit_b, owner, d(2025, 2, 28), 10_000);
+    import(
+        &mut conn,
+        user,
+        "2025-03-03\t2025-03-03\tTR Owner\t100\t5000",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+    let split = [share(owner, unit_a, 6_000), share(owner, unit_b, 4_000)];
+
+    finance::identify(&mut conn, user, tx, Some(owner), Some(unit_a), false).unwrap();
+    finance::identify_split(&mut conn, user, tx, &split).unwrap();
+    let (single, shares): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT owner_id, (SELECT count(*) FROM finance_income_shares) FROM finance_transactions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((single, shares), (None, 2), "the single link is gone");
+
+    // Splitting again replaces the shares; it never adds to them.
+    finance::identify_split(
+        &mut conn,
+        user,
+        tx,
+        &[share(owner, unit_a, 1_000), share(owner, unit_b, 9_000)],
+    )
+    .unwrap();
+    assert_eq!(count(&conn, "finance_income_shares"), 2);
+    assert_eq!(account_of(&conn, owner, unit_b).outstanding, 1_000);
+
+    finance::identify(&mut conn, user, tx, Some(owner), Some(unit_b), false).unwrap();
+    assert_eq!(count(&conn, "finance_income_shares"), 0);
+    assert_eq!(account_of(&conn, owner, unit_b).outstanding, 0);
+    // And clearing the payer clears a split too.
+    finance::identify_split(&mut conn, user, tx, &split).unwrap();
+    finance::identify(&mut conn, user, tx, None, None, false).unwrap();
+    assert_eq!(count(&conn, "finance_income_shares"), 0);
+    assert!(!finance::list(&conn).unwrap().transactions[0].is_identified());
+}
+
+#[test]
+fn a_remembered_name_never_relinks_a_split_income() {
+    let (mut conn, user) = world();
+    let (unit_a, owner) = unit_with_owner(&mut conn, user);
+    let unit_b = second_unit(&mut conn, user, owner);
+    import(
+        &mut conn,
+        user,
+        "2025-03-03\t2025-03-03\tTR Owner\t100\t5000",
+    )
+    .unwrap();
+    let tx = first_transaction_id(&conn);
+    finance::identify_split(
+        &mut conn,
+        user,
+        tx,
+        &[share(owner, unit_a, 6_000), share(owner, unit_b, 4_000)],
+    )
+    .unwrap();
+    finance::save_name(
+        &mut conn,
+        user,
+        &NameInput {
+            pattern: "TR Owner".into(),
+            match_type: MatchType::Exact,
+            target: LinkTarget::Owner {
+                owner_id: owner,
+                unit_id: unit_a,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    // An import after the name exists runs the matching again; the split stays as it was.
+    import(
+        &mut conn,
+        user,
+        "2025-03-05\t2025-03-05\tTR Owner\t50\t5050",
+    )
+    .unwrap();
+    assert_eq!(count(&conn, "finance_income_shares"), 2);
+    let single: Vec<Option<i64>> = conn
+        .prepare("SELECT owner_id FROM finance_transactions ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        single,
+        [None, Some(owner)],
+        "only the new movement was linked"
+    );
 }

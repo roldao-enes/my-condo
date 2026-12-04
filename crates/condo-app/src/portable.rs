@@ -45,7 +45,9 @@ pub const FORMAT: &str = "my-condo-export";
 ///   10). Older files are still read; see [`names_from_tags`].
 /// * 4: payments are no longer allocated to quotas: income is linked to an account and covers its
 ///   quotas oldest first (schema 11). Older files are still read; see [`drop_allocations`].
-pub const FORMAT_VERSION: u32 = 4;
+/// * 5: an income can be split between several accounts, in `finance_income_shares` (schema
+///   12). Older files simply have none.
+pub const FORMAT_VERSION: u32 = 5;
 /// File name of the file with everything that does not belong to a year.
 pub const BASE_FILE: &str = "condo-base.json";
 
@@ -75,11 +77,16 @@ struct YearTable {
 }
 
 /// Year tables in load order (parents before children).
-const YEAR_TABLES: [YearTable; 8] = [
+const YEAR_TABLES: [YearTable; 9] = [
     YearTable {
         name: "finance_transactions",
         from: "finance_transactions t",
         year: "substr(t.date, 1, 4)",
+    },
+    YearTable {
+        name: "finance_income_shares",
+        from: "finance_income_shares t JOIN finance_transactions x ON x.id = t.transaction_id",
+        year: "substr(x.date, 1, 4)",
     },
     YearTable {
         name: "finance_charges",
@@ -803,6 +810,7 @@ mod tests {
     fn populate(conn: &Connection) {
         let a = "a".repeat(64);
         let b = "b".repeat(64);
+        let c = "c".repeat(64);
         conn.execute_batch(&format!(
             "INSERT INTO users (id, full_name, email, password, created_at) VALUES
                (1, 'Ana', 'ana@example.test', 'hash-1', '2023-01-01T00:00:00.000Z'),
@@ -824,7 +832,10 @@ mod tests {
                (2, 'RITA', 'exact', NULL, 1, 1, 1);
              INSERT INTO finance_transactions (id, fingerprint, date, value_date, description, amount, balance, imported_by, provider_id, owner_id, unit_id) VALUES
                (1, '{a}', '2024-12-30', '2024-12-30', 'CLEAN DEC', -5000, 95000, 1, 1, NULL, NULL),
-               (2, '{b}', '2025-01-05', '2025-01-05', 'RITA', 12000, 107000, 1, NULL, 1, 1);
+               (2, '{b}', '2025-01-05', '2025-01-05', 'RITA', 12000, 107000, 1, NULL, 1, 1),
+               (3, '{c}', '2025-02-10', '2025-02-10', 'RITA 2 FRACOES', 20000, 127000, 1, NULL, NULL, NULL);
+             INSERT INTO finance_income_shares (id, transaction_id, owner_id, unit_id, amount) VALUES
+               (1, 3, 1, 1, 12000), (2, 3, 1, 2, 8000);
              INSERT INTO finance_charges (id, owner_id, unit_id, description, due_date, amount, created_by) VALUES
                (1, 1, 1, 'Quota 2024-12', '2024-12-31', 12000, 1),
                (2, 1, 1, 'Quota 2025-01', '2025-01-31', 12000, 1);
@@ -963,6 +974,7 @@ mod tests {
         assert_eq!((y2024.kind, y2024.year), (Kind::Year, Some(2024)));
         for (table, expected) in [
             ("finance_transactions", 1),
+            ("finance_income_shares", 0),
             ("finance_charges", 1),
             ("announcements", 1),
             ("email_jobs", 1),
@@ -973,7 +985,8 @@ mod tests {
         }
         let y2025 = read(&file(&summary, "condo-2025.json"));
         for (table, expected) in [
-            ("finance_transactions", 1),
+            ("finance_transactions", 2),
+            ("finance_income_shares", 2),
             ("finance_charges", 1),
             ("announcements", 1),
             ("email_jobs", 0),
@@ -1029,7 +1042,7 @@ mod tests {
                 users: 2,
                 units: 2,
                 people: 2,
-                transactions: 2,
+                transactions: 3,
             }
         );
         let mut target = open(&dir.path().join("target.db")).unwrap();

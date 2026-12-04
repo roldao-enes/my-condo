@@ -23,6 +23,9 @@ pub struct BankTransaction {
     pub provider_name: Option<String>,
     /// The account an income came from, when it is linked to one.
     pub account: Option<(i64, i64)>,
+    /// When an income is split between accounts: owner, unit and amount of each part. Empty
+    /// otherwise (then `account` says where it came from).
+    pub shares: Vec<(i64, i64, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,12 +97,18 @@ fn build_report(
     let credits: Vec<Credit> = known
         .iter()
         .filter(|t| t.amount > 0)
-        .filter_map(|t| {
-            t.account.map(|(owner_id, unit_id)| Credit {
+        .flat_map(|t| {
+            let single = t.account.map(|(owner_id, unit_id)| Credit {
                 owner_id,
                 unit_id,
                 amount: t.amount,
-            })
+            });
+            let parts = t.shares.iter().map(|&(owner_id, unit_id, amount)| Credit {
+                owner_id,
+                unit_id,
+                amount,
+            });
+            single.into_iter().chain(parts)
         })
         .collect();
     let balances = finance_balances_within(charges, &credits, as_of, period);
@@ -108,7 +117,7 @@ fn build_report(
     let expenses: i64 = recorded.iter().map(|t| -t.amount.min(0)).sum();
     let linked: i64 = recorded
         .iter()
-        .filter(|t| t.amount > 0 && t.account.is_some())
+        .filter(|t| t.amount > 0 && (t.account.is_some() || !t.shares.is_empty()))
         .map(|t| t.amount)
         .sum();
     // Per account, so an owner's credit offsets their own debt but never another's.
@@ -400,6 +409,7 @@ mod tests {
             balance: 492_211,
             provider_name: None,
             account: None,
+            shares: Vec::new(),
         }
     }
 
@@ -460,6 +470,35 @@ mod tests {
         assert_eq!(report.tables[3].rows[0][2..], [money(16_000), money(6_000)]);
         // The input slice is never reordered.
         assert_eq!(transactions[0].id, 1);
+    }
+
+    #[test]
+    fn an_income_split_between_units_pays_each_units_own_quotas_and_counts_as_from_owners() {
+        let unit_two = Charge {
+            id: 3,
+            unit_id: 2,
+            unit_label: "1B".into(),
+            ..charges()[0].clone()
+        };
+        let all = [charges()[0].clone(), unit_two];
+        let transactions = [BankTransaction {
+            id: 2,
+            date: d(2025, 2, 1),
+            amount: 15_000,
+            balance: 507_211,
+            shares: vec![(1, 1, 10_000), (1, 2, 5_000)],
+            ..base()
+        }];
+        let report = financial_report(&transactions, &all, d(2025, 2, 1));
+        let totals: HashMap<&str, &str> = report.tables[0]
+            .rows
+            .iter()
+            .map(|r| (r[0].as_str(), r[1].as_str()))
+            .collect();
+        assert_eq!(totals["Entradas de proprietários"], money(15_000));
+        assert_eq!(totals["Entradas sem proprietário"], money(0));
+        // Unit 1 is settled; unit 2 still owes the 50 € its part did not reach.
+        assert_eq!(totals["Quotas por liquidar"], money(5_000));
     }
 
     #[test]

@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_provider_links.sql"),
     include_str!("../migrations/0010_link_names.sql"),
     include_str!("../migrations/0011_no_allocations.sql"),
+    include_str!("../migrations/0012_income_shares.sql"),
 ];
 
 /// First line of a migration that rebuilds a table other tables reference.

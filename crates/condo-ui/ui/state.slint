@@ -53,6 +53,13 @@ export struct ActivityRow {
     departed: bool,
 }
 
+// One line of the dialog that splits an income between units: the account picked (0: none yet)
+// and the amount typed.
+export struct SplitRow {
+    account: int,
+    amount: string,
+}
+
 export struct TxRow {
     id: int,
     date: string,
@@ -420,6 +427,20 @@ export global Backend {
     callback open-identify(int);
     // transaction id, account index, remember
     callback identify(int, int, bool);
+
+    // Splitting one income between several units (the exception: most income has one payer).
+    in property <TxRow> split-target;
+    in property <[SplitRow]> split-rows;
+    in property <string> split-summary;
+    in property <bool> split-balanced;
+    callback open-split(int);
+    callback split-add();
+    callback split-remove(int);
+    callback split-set-account(int, int);
+    callback split-set-amount(int, string);
+    callback confirm-split();
+    // Back to the usual dialog, which links the income to a single owner and unit.
+    callback open-identify-one(int);
 
     in property <string> tag-remove-name;
     in property <int> tag-remove-id;
