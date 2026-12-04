@@ -67,8 +67,11 @@ pub struct Controller {
     accounts: Vec<(i64, i64)>,
     /// Provider ids behind the rows of the budget line dialog (row 0 is "no provider").
     budget_providers: Vec<Option<i64>>,
+    /// The providers behind the picker rows of the expense and tag dialogs (row 0 is none).
+    link_providers: Vec<Option<i64>>,
+    /// Expenses offered for linking to the same provider as one just linked: (ids, provider).
+    pending_similar: Option<(Vec<i64>, i64)>,
     month_keys: Vec<String>,
-    pay: Option<finance::PayState>,
     /// Set by actions that leave their dialog open after succeeding.
     keep_dialog: bool,
     // Comunicados: the open announcement, the picker's unit ids, and background delivery.
@@ -204,8 +207,9 @@ impl Controller {
             finance: None,
             accounts: vec![],
             budget_providers: vec![],
+            link_providers: vec![None],
+            pending_similar: None,
             month_keys: vec![],
-            pay: None,
             keep_dialog: false,
             ann_open: None,
             ann_unit_ids: vec![],
@@ -500,7 +504,6 @@ impl Controller {
         self.pending_restore = None;
         self.pending_import = None;
         self.finance = None;
-        self.pay = None;
         self.keep_dialog = false;
         self.ann_open = None;
         self.sending = None;

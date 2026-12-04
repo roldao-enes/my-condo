@@ -58,9 +58,9 @@ export struct TxRow {
     date: string,
     value-date: string,
     description: string,
-    // Name of the matching tag, or "".
+    // Name of the provider the expense is linked to, or "".
     tag: string,
-    // The tag belongs to a provider of services.
+    // Whether it is linked to a provider.
     tag-provider: bool,
     amount: string,
     negative: bool,
@@ -118,8 +118,7 @@ export struct TagRow {
     pattern: string,
     matching: string,
     category: string,
-    who: string,
-    // The provider the tag belongs to, or "".
+    // The provider the name stands for, or "".
     provider: string,
 }
 
@@ -128,22 +127,6 @@ export struct BreakdownRow {
     amount: string,
     // 0 to 1
     share: float,
-}
-
-export struct MatchRow {
-    id: int,
-    title: string,
-    detail: string,
-}
-
-export struct TagDraft {
-    // -1 while creating
-    id: int,
-    name: string,
-    pattern: string,
-    match-index: int,
-    category-index: int,
-    account-index: int,
 }
 
 export struct ReportSection {
@@ -177,7 +160,6 @@ export struct ProviderTagRow {
     id: int,
     pattern: string,
     matching: string,
-    category: string,
 }
 
 export struct ProviderRow {
@@ -212,7 +194,6 @@ export struct ProviderTagDraft {
     provider-name: string,
     pattern: string,
     match-index: int,
-    category-index: int,
 }
 
 export struct NoteRow {
@@ -410,9 +391,10 @@ export global Backend {
     // Pickers: index 0 is a prompt ("Selecionar pessoa").
     in property <[string]> account-options;
     in property <[string]> identity-options;
-    in property <[string]> expense-category-options;
+    // "Imprevista" first, then each provider.
+    in property <[string]> provider-options;
 
-    // "charge" | "classify" | "payment" | "tag" | "tag-remove" | "report"
+    // "charge" | "classify" | "identify" | "tag-remove" | "report"
     callback open-charge();
     // owner/unit index, description, due date, amount
     callback create-charge(int, string, string, string);
@@ -421,37 +403,26 @@ export global Backend {
     callback open-opening();
     callback set-opening-balance(int, int, string);
 
+    // Other expenses with the same name and no provider, offered after one was linked.
+    in property <string> similar-provider;
+    in property <int> similar-count;
+    in property <string> similar-total;
+    callback confirm-link-similar();
+
     in property <TxRow> classify-target;
     in property <int> classify-index;
     callback open-classify(int);
-    // transaction id, category index, remember the name
+    // transaction id, provider index (0: none), remember the name
     callback classify(int, int, bool);
 
-    in property <TxRow> pay-target;
-    in property <string> pay-available;
-    in property <bool> pay-can-allocate;
-    // Bumped after each change so the form inside the open dialog starts over.
-    in property <int> pay-nonce;
-    in property <[MatchRow]> pay-matches;
-    in property <[string]> pay-charge-options;
-    in property <int> pay-identity-index;
-    in-out property <string> pay-amount;
-    callback open-payment(int);
-    callback pay-pick-charge(int);
-    // transaction id, charge index, amount, remember
-    callback allocate(int, int, string, bool);
-    // movement id, or -1 for every identified payment: oldest unpaid quotas first
-    callback auto-allocate(int);
-    callback unallocate(int);
+    in property <TxRow> identify-target;
+    in property <int> identify-index;
+    callback open-identify(int);
     // transaction id, account index, remember
     callback identify(int, int, bool);
 
-    in property <TagDraft> tag-draft;
     in property <string> tag-remove-name;
     in property <int> tag-remove-id;
-    callback open-tag(int);
-    // id (-1 new), name, pattern, match index, category index, account index
-    callback save-tag(int, string, string, int, int, int);
     callback open-tag-remove(int);
     callback confirm-tag-remove(int);
 
@@ -480,8 +451,8 @@ export global Backend {
     callback confirm-provider-remove(int);
     // provider id, tag id (-1 new)
     callback open-provider-tag(int, int);
-    // provider id, tag id (-1 new), pattern, match index, category index
-    callback save-provider-tag(int, int, string, int, int);
+    // provider id, tag id (-1 new), pattern, match index
+    callback save-provider-tag(int, int, string, int);
 
     // --- Notes ------------------------------------------------------------------------------
     // Post-its (kind note), the open task backlog and the done tasks, each in display order.

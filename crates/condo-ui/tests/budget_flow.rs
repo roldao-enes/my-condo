@@ -258,7 +258,7 @@ fn the_budget_can_be_issued_as_quotas_once() {
 }
 
 #[test]
-fn a_lump_payment_settles_the_oldest_instalments_and_updates_the_owner_row() {
+fn a_lump_payment_covers_the_oldest_instalments_and_updates_the_owner_row() {
     let h = Harness::fresh();
     let script = h.script();
     setup_admin(&h);
@@ -297,24 +297,19 @@ fn a_lump_payment_settles_the_oldest_instalments_and_updates_the_owner_row() {
     h.backend().invoke_fin_set_view(0);
     let tx = rows(h.backend().get_fin_tx())[0].id;
 
-    // It cannot be placed until the payer is known.
-    h.backend().invoke_open_payment(tx);
-    h.backend().invoke_auto_allocate(tx);
-    assert!(h.error().contains("Identifique"), "{}", h.error());
+    // Until the payer is known it covers nobody's quotas.
+    let owners = rows(h.backend().get_fin_accounts());
+    assert!(owners
+        .iter()
+        .all(|o| o.outstanding.as_str() == money(60_000)));
 
-    // Identified (picker row 1 is Maria), one click settles the three oldest instalments.
+    // Identified (picker row 1 is Maria), the income covers her three oldest instalments.
+    h.backend().invoke_open_identify(tx);
+    assert_eq!(h.dialog(), "identify");
     h.backend().invoke_identify(tx, 1, true);
-    h.backend().invoke_auto_allocate(tx);
     assert_eq!(h.error(), "");
-    assert_eq!(
-        h.dialog(),
-        "payment",
-        "the dialog stays open to show what was matched"
-    );
-    assert_eq!(rows(h.backend().get_pay_matches()).len(), 3);
-    assert!(h.notice().contains("3 quotas"), "{}", h.notice());
-    h.snapshot("85-auto-allocated");
-    h.backend().invoke_close_dialog();
+    assert_eq!(h.dialog(), "");
+    h.snapshot("85-income-identified");
 
     h.click("Pessoas");
     let owners = rows(h.backend().get_relationships());
@@ -325,50 +320,4 @@ fn a_lump_payment_settles_the_oldest_instalments_and_updates_the_owner_row() {
     let rui = owners.iter().find(|o| o.name == "Rui Carvalho").unwrap();
     assert_eq!(rui.quotas.as_str(), "0 de 4 quotas pagas");
     h.snapshot("86-owner-quotas-paid");
-
-    // Bulk: nothing identified is left to place.
-    h.click("Finanças");
-    h.backend().invoke_fin_set_view(2);
-    h.backend().invoke_auto_allocate(-1);
-    assert!(
-        h.notice().starts_with("Nada para associar"),
-        "{}",
-        h.notice()
-    );
-}
-
-#[test]
-fn a_dialog_taller_than_the_window_scrolls_instead_of_overflowing() {
-    let h = Harness::fresh();
-    let script = h.script();
-    setup_admin(&h);
-    // Deliberately not `tall()`: the window stays 800 px high.
-    add_unit(&h, "1.º Esq.", "1");
-    onboard(&h, 1, "Maria Silva");
-
-    // Twelve monthly instalments, all settled by one transfer: twelve matches in one dialog.
-    h.click("Finanças");
-    h.backend().invoke_fin_set_view(3);
-    h.backend()
-        .invoke_save_budget_line(-1, 0, "Limpeza".into(), "1.200,00".into());
-    h.backend().invoke_open_budget_emit();
-    h.backend()
-        .invoke_emit_budget("Quota 2025".into(), "31/01/2025".into(), 5);
-    assert_eq!(h.dialog(), "", "{}", h.error());
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("statement.tsv");
-    std::fs::write(
-        &file,
-        "2025-03-03\t2025-03-03\tTRF M SILVA ANUAL\t1200\t1000\n",
-    )
-    .unwrap();
-    *script.statement.borrow_mut() = Some(file);
-    h.click("Importar extrato");
-    h.backend().invoke_fin_set_view(0);
-    let tx = rows(h.backend().get_fin_tx())[0].id;
-    h.backend().invoke_open_payment(tx);
-    h.backend().invoke_identify(tx, 1, true);
-    h.backend().invoke_auto_allocate(tx);
-    assert_eq!(rows(h.backend().get_pay_matches()).len(), 12);
-    h.snapshot("87-dialog-scrolls");
 }

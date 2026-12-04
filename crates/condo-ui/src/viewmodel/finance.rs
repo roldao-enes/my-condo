@@ -1,14 +1,14 @@
 //! What the Finanças screen shows, as plain data. Ports the filtering and summing that
 //! `inertia/pages/finances/index.tsx` did inline.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use chrono::{Datelike, NaiveDate};
 use condo_core::balances::{finance_balances, Balances};
 use condo_core::budget::plan;
-use condo_core::locale::{date, money};
-use condo_core::report::ExpenseCategory;
-use condo_core::tags::MatchType;
+use condo_core::locale::{collate_pt, date, money};
+use condo_core::names::MatchType;
+use condo_core::report::UNEXPECTED;
 use condo_db::budget::Budget;
 use condo_db::finance::{FinanceData, TransactionView};
 
@@ -39,7 +39,7 @@ impl View {
 
     pub fn search_hint(self) -> &'static str {
         match self {
-            Self::Tags => "Pesquisar nome ou etiqueta...",
+            Self::Tags => "Pesquisar nome no extrato...",
             Self::Debt => "Pesquisar proprietário ou quota...",
             Self::Budget => "",
             _ => "Pesquisar movimento...",
@@ -50,8 +50,11 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CategoryFilter {
     All,
-    Expense(ExpenseCategory),
-    /// Income with something still to assign to a charge.
+    /// An expense not yet linked to a provider.
+    Unlinked,
+    /// An expense paid to a provider.
+    Linked,
+    /// Income whose payer is not identified.
     Unmatched,
     /// Income from an identified owner.
     OwnerPayment,
@@ -59,14 +62,13 @@ pub enum CategoryFilter {
 
 /// The choices of the classification filter for a view, label first.
 pub fn category_filters(view: View) -> Vec<(&'static str, CategoryFilter)> {
-    let mut filters = vec![("Todas as classificações", CategoryFilter::All)];
-    filters.extend(
-        ExpenseCategory::ALL
-            .iter()
-            .map(|c| (c.label(), CategoryFilter::Expense(*c))),
-    );
+    let mut filters = vec![
+        ("Todos os movimentos", CategoryFilter::All),
+        ("Despesas imprevistas", CategoryFilter::Unlinked),
+        ("Despesas com fornecedor", CategoryFilter::Linked),
+    ];
     if view == View::Transactions {
-        filters.push(("Entradas por associar", CategoryFilter::Unmatched));
+        filters.push(("Entradas sem proprietário", CategoryFilter::Unmatched));
         filters.push(("Pagamentos de proprietários", CategoryFilter::OwnerPayment));
     }
     filters
@@ -130,7 +132,7 @@ pub struct TxRow {
     pub expense: bool,
     /// Expenses: the classification. Income: who paid, or "Proprietário por identificar".
     pub who: String,
-    /// Income: "12,00 € por associar" or "Associado". Empty for expenses.
+    /// Income: "Identificar pagador" or "Alterar pagador". Empty for expenses.
     pub action: String,
 }
 
@@ -165,8 +167,7 @@ pub struct TagRow {
     pub pattern: String,
     pub matching: &'static str,
     pub category: &'static str,
-    pub who: String,
-    /// The provider the tag belongs to, or empty.
+    /// The provider the name stands for, or empty.
     pub provider: String,
 }
 
@@ -187,39 +188,27 @@ pub struct FinancePage {
     pub empty_text: String,
 }
 
-/// Cents of an income movement not yet assigned to a charge (for an expense: just its amount).
-pub fn available(transaction: &TransactionView, payments: &HashMap<i64, i64>) -> i64 {
-    transaction.amount - payments.get(&transaction.id).copied().unwrap_or(0)
-}
-
-fn paid_by_transaction(data: &FinanceData) -> HashMap<i64, i64> {
-    let mut paid = HashMap::new();
-    for payment in &data.payments {
-        *paid.entry(payment.transaction_id).or_default() += payment.amount;
-    }
-    paid
-}
-
 pub fn balances(data: &FinanceData, today: NaiveDate) -> Balances {
-    finance_balances(&data.charges, &data.payments, today)
+    finance_balances(&data.charges, &data.credits, today)
 }
 
-fn tx_row(t: &TransactionView, paid: &HashMap<i64, i64>) -> TxRow {
+pub fn tx_row(t: &TransactionView) -> TxRow {
     let expense = t.amount < 0;
-    let left = available(t, paid);
     TxRow {
         id: t.id,
         date: date(t.date),
         value_date: date(t.value_date),
         description: t.description.clone(),
-        tag: t.tag_name.clone().unwrap_or_default(),
-        tag_provider: t.tag_is_provider,
+        tag: t.provider_name.clone().unwrap_or_default(),
+        tag_provider: t.provider_name.is_some(),
         amount: format!("{}{}", if t.amount > 0 { "+" } else { "" }, money(t.amount)),
         negative: expense,
         balance: money(t.balance),
         expense,
         who: if expense {
-            t.category.label().to_owned()
+            t.provider_name
+                .clone()
+                .unwrap_or_else(|| UNEXPECTED.to_owned())
         } else {
             match (&t.owner_name, &t.unit_label) {
                 (Some(name), Some(unit)) => format!("{name} · {unit}"),
@@ -227,16 +216,15 @@ fn tx_row(t: &TransactionView, paid: &HashMap<i64, i64>) -> TxRow {
                 _ => "Proprietário por identificar".to_owned(),
             }
         },
-        action: match (expense, left) {
+        action: match (expense, t.owner_id) {
             (true, _) => String::new(),
-            (false, 0) => "Associado".to_owned(),
-            (false, left) => format!("{} por associar", money(left)),
+            (false, Some(_)) => "Alterar pagador".to_owned(),
+            (false, None) => "Identificar pagador".to_owned(),
         },
     }
 }
 
 pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinancePage {
-    let paid = paid_by_transaction(data);
     let balances = balances(data, today);
 
     // Movements of the year shown (all of them without one), newest first.
@@ -298,23 +286,33 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
         },
     ];
 
-    let breakdown = ExpenseCategory::ALL
-        .iter()
-        .map(|category| {
-            let total: i64 = period
-                .iter()
-                .filter(|t| t.amount < 0 && t.category == *category)
-                .map(|t| -t.amount)
-                .sum();
-            Breakdown {
-                label: category.label().to_owned(),
-                amount: money(total),
-                share: if expenses > 0 {
-                    total as f32 / expenses as f32
-                } else {
-                    0.0
-                },
-            }
+    // What was spent on each provider in the period, what has no provider last.
+    let mut spent: Vec<(String, i64)> = Vec::new();
+    for t in period.iter().filter(|t| t.amount < 0) {
+        let provider = t
+            .provider_name
+            .clone()
+            .unwrap_or_else(|| UNEXPECTED.to_owned());
+        match spent.iter_mut().find(|(name, _)| *name == provider) {
+            Some((_, total)) => *total -= t.amount,
+            None => spent.push((provider, -t.amount)),
+        }
+    }
+    spent.sort_by(|a, b| {
+        (a.0 == UNEXPECTED)
+            .cmp(&(b.0 == UNEXPECTED))
+            .then_with(|| collate_pt(&a.0, &b.0))
+    });
+    let breakdown = spent
+        .into_iter()
+        .map(|(label, total)| Breakdown {
+            label,
+            amount: money(total),
+            share: if expenses > 0 {
+                total as f32 / expenses as f32
+            } else {
+                0.0
+            },
         })
         .collect();
 
@@ -324,22 +322,23 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
         .filter(|t| filters.view != View::Expenses || t.amount < 0)
         .filter(|t| match filters.category {
             CategoryFilter::All => true,
-            CategoryFilter::Unmatched => t.amount > 0 && available(t, &paid) > 0,
+            CategoryFilter::Unmatched => t.amount > 0 && t.owner_id.is_none(),
             CategoryFilter::OwnerPayment => t.amount > 0 && t.owner_id.is_some(),
-            CategoryFilter::Expense(c) => t.amount < 0 && t.category == c,
+            CategoryFilter::Unlinked => t.amount < 0 && t.provider_id.is_none(),
+            CategoryFilter::Linked => t.amount < 0 && t.provider_id.is_some(),
         })
         .filter(|t| {
             contains(
                 &format!(
                     "{} {} {}",
                     t.description,
-                    t.tag_name.as_deref().unwrap_or(""),
+                    t.provider_name.as_deref().unwrap_or(""),
                     t.owner_name.as_deref().unwrap_or("")
                 ),
                 query,
             )
         })
-        .map(|t| tx_row(t, &paid))
+        .map(|t| tx_row(t))
         .collect();
 
     let accounts = balances
@@ -403,41 +402,43 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
         .collect();
 
     let tags = data
-        .tags
+        .names
         .iter()
-        .filter(|t| {
+        .filter(|n| {
             contains(
                 &format!(
                     "{} {} {} {}",
-                    t.tag.name,
-                    t.tag.pattern,
-                    t.owner_name.as_deref().unwrap_or(""),
-                    t.unit_label.as_deref().unwrap_or("")
+                    n.name.pattern,
+                    n.provider_name.as_deref().unwrap_or(""),
+                    n.owner_name.as_deref().unwrap_or(""),
+                    n.unit_label.as_deref().unwrap_or("")
                 ),
                 query,
             )
         })
-        .map(|t| TagRow {
-            id: t.tag.id,
-            name: t.tag.name.clone(),
-            pattern: t.tag.pattern.clone(),
-            matching: match t.tag.match_type {
-                MatchType::Exact => "Descrição completa",
-                MatchType::Contains => "Contém nome",
-            },
-            category: t.tag.category.label(),
-            who: match (&t.owner_name, &t.unit_label, &t.provider_name) {
-                (Some(name), Some(unit), _) => format!("{name} · {unit}"),
-                (_, _, Some(_)) => "Fornecedor".to_owned(),
-                _ => "—".to_owned(),
-            },
-            provider: t.provider_name.clone().unwrap_or_default(),
+        .map(|n| {
+            let (who, kind) = match (&n.provider_name, &n.owner_name, &n.unit_label) {
+                (Some(provider), _, _) => (provider.clone(), "Fornecedor"),
+                (_, Some(owner), Some(unit)) => (format!("{owner} · {unit}"), "Proprietário"),
+                _ => ("—".to_owned(), "—"),
+            };
+            TagRow {
+                id: n.name.id,
+                name: who,
+                pattern: n.name.pattern.clone(),
+                matching: match n.name.match_type {
+                    MatchType::Exact => "Descrição completa",
+                    MatchType::Contains => "Contém nome",
+                },
+                category: kind,
+                provider: n.provider_name.clone().unwrap_or_default(),
+            }
         })
         .collect();
 
     let empty_text = match filters.view {
-        View::Tags if data.tags.is_empty() => "Ainda não existem nomes registados.",
-        View::Tags => "Nenhuma etiqueta encontrada.",
+        View::Tags if data.names.is_empty() => "Ainda não existem nomes registados.",
+        View::Tags => "Nenhum nome encontrado.",
         View::Debt if balances.charges.iter().all(|c| !shown_year(c)) => {
             "Ainda não existem quotas registadas."
         }
@@ -579,9 +580,9 @@ pub fn budget_page(budget: &Budget, owners: i64, previous_planned: bool) -> Budg
 #[cfg(test)]
 mod tests {
     use super::*;
-    use condo_core::balances::{Charge, Payment};
-    use condo_core::tags::{FinanceTag, TagCategory};
-    use condo_db::finance::{Account, TagView};
+    use condo_core::balances::{Charge, Credit};
+    use condo_core::names::{LinkName, LinkTarget};
+    use condo_db::finance::{Account, NameView};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -601,14 +602,12 @@ mod tests {
             description: description.into(),
             amount,
             balance,
-            category: ExpenseCategory::Unclassified,
-            tag_id: None,
-            tag_name: None,
+            provider_id: None,
+            provider_name: None,
             owner_id: None,
             unit_id: None,
             owner_name: None,
             unit_label: None,
-            tag_is_provider: false,
         }
     }
 
@@ -619,8 +618,8 @@ mod tests {
         rent.owner_name = Some("Maria Silva".into());
         rent.unit_label = Some("1.º Esq.".into());
         let mut power = tx(2, d(2025, 6, 2), "EDP Comercial", -3000, 4000);
-        power.category = ExpenseCategory::Recurring;
-        power.tag_name = Some("Eletricidade".into());
+        power.provider_id = Some(1);
+        power.provider_name = Some("Eletricidade".into());
         let old = tx(1, d(2025, 5, 20), "Limpeza", -1000, 7000);
         FinanceData {
             transactions: vec![rent, power, old],
@@ -646,10 +645,9 @@ mod tests {
                     amount: 8000,
                 },
             ],
-            payments: vec![Payment {
-                id: 1,
-                transaction_id: 3,
-                charge_id: 1,
+            credits: vec![Credit {
+                owner_id: 1,
+                unit_id: 1,
                 amount: 3000,
             }],
             accounts: vec![Account {
@@ -658,20 +656,16 @@ mod tests {
                 name: "Maria Silva".into(),
                 unit_label: "1.º Esq.".into(),
             }],
-            tags: vec![TagView {
-                tag: FinanceTag {
+            names: vec![NameView {
+                name: LinkName {
                     id: 1,
-                    name: "Eletricidade".into(),
-                    pattern: "edp comercial".into(),
+                    pattern: "EDP COMERCIAL".into(),
                     match_type: MatchType::Contains,
-                    category: TagCategory::Recurring,
-                    owner_id: None,
-                    unit_id: None,
+                    target: LinkTarget::Provider(1),
                 },
+                provider_name: Some("Eletricidade".into()),
                 owner_name: None,
                 unit_label: None,
-                provider_id: None,
-                provider_name: None,
             }],
         }
     }
@@ -689,12 +683,14 @@ mod tests {
             page.tiles[3].caption,
             format!("{} por liquidar no total", money(13000))
         );
-        let recurring = &page.breakdown[1];
+        // By provider, with what has none last.
+        let power = &page.breakdown[0];
         assert_eq!(
-            (recurring.label.as_str(), recurring.amount.as_str()),
-            ("Recorrente", money(3000).as_str())
+            (power.label.as_str(), power.amount.as_str()),
+            ("Eletricidade", money(3000).as_str())
         );
-        assert!((recurring.share - 0.75).abs() < 1e-6);
+        assert!((power.share - 0.75).abs() < 1e-6);
+        assert_eq!(page.breakdown[1].label, "Imprevista");
         assert_eq!(page.month_labels, ["06/2025", "05/2025"]);
     }
 
@@ -723,14 +719,15 @@ mod tests {
                 amount: 4000,
             },
         );
-        for (id, transaction_id, amount) in [(10, 0, 1000), (11, 4, 1500)] {
-            data.payments.push(Payment {
-                id,
-                transaction_id,
-                charge_id: 0,
+        // The account has paid 1000 in 2024 and 1500 in 2025, nothing else.
+        data.credits = [1000, 1500]
+            .into_iter()
+            .map(|amount| Credit {
+                owner_id: 1,
+                unit_id: 1,
                 amount,
-            });
-        }
+            })
+            .collect();
         let today = d(2025, 6, 15);
         let in_year = |year| Filters {
             year: Some(year),
@@ -738,10 +735,11 @@ mod tests {
             ..Filters::default()
         };
 
-        // What is owed today: 1500 left of the 2024 quota, 5000 of June, 8000 of July not yet due.
+        // What is owed today: 1500 left of the 2024 quota and 8000 of June, which are overdue,
+        // and 8000 of July, not yet due. The income covers the oldest quota first.
         let (overdue, total) = (
-            money(6500),
-            format!("{} por liquidar no total", money(14500)),
+            money(9500),
+            format!("{} por liquidar no total", money(17500)),
         );
 
         // 2024 lists only its own movement and quota, yet the debt is the real one.
@@ -773,10 +771,9 @@ mod tests {
         );
 
         // Paying the rest of the 2024 quota takes it out of every later year's list.
-        data.payments.push(Payment {
-            id: 12,
-            transaction_id: 3,
-            charge_id: 0,
+        data.credits.push(Credit {
+            owner_id: 1,
+            unit_id: 1,
             amount: 1500,
         });
         assert_eq!(page(&data, today, &in_year(2025)).charges.len(), 2);
@@ -805,17 +802,17 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_signs_payers_and_what_is_left_to_assign() {
+    fn rows_show_signs_payers_and_what_can_be_done_with_them() {
         let page = page(&data(), d(2025, 6, 15), &Filters::default());
         let income = &page.transactions[0];
         assert_eq!(income.amount, format!("+{}", money(5000)));
         assert_eq!(income.who, "Maria Silva · 1.º Esq.");
-        assert_eq!(income.action, format!("{} por associar", money(2000)));
+        assert_eq!(income.action, "Alterar pagador");
         let expense = &page.transactions[1];
         assert!(expense.negative && expense.expense);
         assert_eq!(
             (expense.who.as_str(), expense.tag.as_str()),
-            ("Recorrente", "Eletricidade")
+            ("Eletricidade", "Eletricidade")
         );
         assert_eq!(expense.action, "");
     }
@@ -834,7 +831,16 @@ mod tests {
             category: CategoryFilter::Unmatched,
             ..Filters::default()
         };
-        assert_eq!(page(&d0, today, &unmatched).transactions.len(), 1);
+        // The only income is identified; one with no payer is what the filter finds.
+        assert_eq!(page(&d0, today, &unmatched).transactions.len(), 0);
+        let mut with_stranger = data();
+        with_stranger
+            .transactions
+            .push(tx(9, d(2025, 6, 11), "TRF desconhecido", 700, 9700));
+        assert_eq!(
+            page(&with_stranger, today, &unmatched).transactions[0].id,
+            9
+        );
 
         let owners = Filters {
             category: CategoryFilter::OwnerPayment,
@@ -842,11 +848,16 @@ mod tests {
         };
         assert_eq!(page(&d0, today, &owners).transactions[0].id, 3);
 
-        let recurring = Filters {
-            category: CategoryFilter::Expense(ExpenseCategory::Recurring),
+        let linked = Filters {
+            category: CategoryFilter::Linked,
             ..Filters::default()
         };
-        assert_eq!(page(&d0, today, &recurring).transactions[0].id, 2);
+        assert_eq!(page(&d0, today, &linked).transactions[0].id, 2);
+        let unlinked = Filters {
+            category: CategoryFilter::Unlinked,
+            ..Filters::default()
+        };
+        assert_eq!(page(&d0, today, &unlinked).transactions[0].id, 1);
 
         // Searches descriptions, tag names and owner names, ignoring case.
         for (query, found) in [("edp", 1), ("ELETRICIDADE", 1), ("maria", 1), ("nada", 0)] {
@@ -861,8 +872,8 @@ mod tests {
             );
         }
         // The extra classification choices only exist on the movements tab.
-        assert_eq!(category_filters(View::Transactions).len(), 6);
-        assert_eq!(category_filters(View::Expenses).len(), 4);
+        assert_eq!(category_filters(View::Transactions).len(), 5);
+        assert_eq!(category_filters(View::Expenses).len(), 3);
     }
 
     #[test]
@@ -880,7 +891,8 @@ mod tests {
         assert_eq!(page.charges[0].status, "Vencida");
         assert_eq!(page.charges[1].status, "Pendente");
         assert_eq!(page.tags[0].matching, "Contém nome");
-        assert_eq!(page.tags[0].who, "—");
+        assert_eq!(page.tags[0].name, "Eletricidade");
+        assert_eq!(page.tags[0].category, "Fornecedor");
         assert!(page.can_charge);
     }
 
@@ -889,9 +901,9 @@ mod tests {
         let empty = FinanceData {
             transactions: vec![],
             charges: vec![],
-            payments: vec![],
+            credits: vec![],
             accounts: vec![],
-            tags: vec![],
+            names: vec![],
         };
         let view = |v| Filters {
             view: v,

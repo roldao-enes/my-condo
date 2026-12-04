@@ -5,16 +5,12 @@ use std::rc::Rc;
 
 use condo_app::audit::quote;
 use condo_audit::AuditFailure;
-use condo_core::balances::finance_balances;
 use condo_core::locale::{amount_input, date, money, parse_input_date};
 use condo_core::occupancy::UnitRole;
-use condo_core::report::{
-    annual_report, financial_report, report_clipboard, report_document, ExpenseCategory,
-};
+use condo_core::report::{annual_report, financial_report, report_clipboard, report_document};
 use condo_core::statement::{decode_statement, parse_money};
-use condo_core::tags::{MatchType, TagCategory};
 use condo_db::budget::{self, Emission, LineInput};
-use condo_db::finance::{self, NewCharge, TagInput};
+use condo_db::finance::{self, NewCharge};
 use condo_db::providers;
 use condo_db::ServiceError;
 use slint::ComponentHandle;
@@ -22,29 +18,14 @@ use slint::ComponentHandle;
 use super::{friendly, model, strings, Controller};
 use crate::viewmodel::finance as fin;
 use crate::{
-    AccountRow, AppWindow, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow, MatchRow,
-    ReportSection, StatCard, TagDraft, TagRow, TxRow,
+    AccountRow, AppWindow, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow, ReportSection,
+    StatCard, TagRow, TxRow,
 };
 
 /// Largest statement accepted, as in the web app.
 /// The numbers of instalments offered when issuing quotas.
 const INSTALMENTS: [u32; 6] = [1, 2, 3, 4, 6, 12];
 const MAX_STATEMENT_BYTES: u64 = 2 * 1024 * 1024;
-const MATCH_TYPES: [MatchType; 2] = [MatchType::Exact, MatchType::Contains];
-const TAG_CATEGORIES: [TagCategory; 3] = [
-    TagCategory::Recurring,
-    TagCategory::Extraordinary,
-    TagCategory::OwnerPayment,
-];
-
-/// The income movement open in the payment dialog, and what its pickers mean.
-pub struct PayState {
-    tx_id: i64,
-    /// Cents of the movement not yet assigned to a charge.
-    available: i64,
-    /// (charge id, outstanding cents) behind picker rows 1...
-    charges: Vec<(i64, i64)>,
-}
 
 /// A fund may be left empty: a blank amount is zero.
 fn parse_money_or_zero(amount: &str) -> Result<i64, ServiceError> {
@@ -111,8 +92,16 @@ impl Controller {
         backend.set_identity_options(strings(
             std::iter::once("Sem identificação".to_owned()).chain(account_labels),
         ));
-        backend.set_expense_category_options(strings(
-            ExpenseCategory::ALL.iter().map(|c| c.label().to_owned()),
+        let providers = providers::list(&self.conn).unwrap_or_default();
+        self.link_providers = std::iter::once(None)
+            .chain(providers.iter().map(|p| Some(p.id)))
+            .collect();
+        backend.set_provider_options(strings(
+            std::iter::once("Imprevista (sem fornecedor)".to_owned()).chain(
+                providers
+                    .iter()
+                    .map(|p| format!("{} · {}", p.name, p.kind.label())),
+            ),
         ));
 
         backend.set_fin_subtitle(format!("{} · {}", page.subtitle, page.last_statement).into());
@@ -183,7 +172,6 @@ impl Controller {
                     pattern: t.pattern.clone().into(),
                     matching: t.matching.into(),
                     category: t.category.into(),
-                    who: t.who.clone().into(),
                     provider: t.provider.clone().into(),
                 })
                 .collect(),
@@ -657,9 +645,10 @@ impl Controller {
         else {
             return;
         };
-        let index = ExpenseCategory::ALL
+        let index = self
+            .link_providers
             .iter()
-            .position(|c| *c == tx.category)
+            .position(|p| *p == tx.provider_id)
             .unwrap_or(0);
         let backend = ui.global::<Backend>();
         backend.set_classify_target(tx_row(&row));
@@ -667,90 +656,88 @@ impl Controller {
         self.open_dialog(ui, "classify");
     }
 
-    pub fn classify(&mut self, ui: &AppWindow, id: i32, category: i32, remember: bool) {
+    /// Links an expense to the provider it was paid to (index 0: to none).
+    pub fn classify(&mut self, ui: &AppWindow, id: i32, provider: i32, remember: bool) {
         let id = i64::from(id);
-        let category = ExpenseCategory::ALL
-            .get(category.max(0) as usize)
+        let provider = self
+            .link_providers
+            .get(provider.max(0) as usize)
             .copied()
-            .unwrap_or(ExpenseCategory::Unclassified);
-        self.mutate(
+            .flatten();
+        let linked = self.mutate(
             ui,
-            "finance.transaction.classify",
-            &format!("classify transaction #{id}"),
-            "Classificação atualizada.",
-            move |conn, actor, _| finance::classify(conn, actor, id, category, remember),
-            move |()| {
-                format!(
-                    "classified transaction #{id} as {}{}",
-                    category.as_str(),
+            "finance.transaction.link_provider",
+            &format!("link transaction #{id} to a provider"),
+            "Fornecedor atualizado.",
+            move |conn, actor, _| finance::link_provider(conn, actor, id, provider, remember),
+            move |()| match provider {
+                Some(provider) => format!(
+                    "linked transaction #{id} to provider #{provider}{}",
                     if remember {
-                        " and remembered the rule for future imports"
+                        " and remembered the name for future imports"
                     } else {
                         ""
                     }
-                )
+                ),
+                None => format!("unlinked transaction #{id} from its provider"),
             },
+        );
+        if linked {
+            if let Some(provider) = provider {
+                self.offer_similar(ui, id, provider);
+            }
+        }
+    }
+
+    /// Looks for other expenses with the same bank name and no provider, and asks whether to
+    /// link them to the same provider.
+    fn offer_similar(&mut self, ui: &AppWindow, id: i64, provider: i64) {
+        self.pending_similar = None;
+        let Ok(similar) = finance::similar_unlinked_expenses(&self.conn, id) else {
+            return;
+        };
+        if similar.is_empty() {
+            return;
+        }
+        let total: i64 = similar.iter().map(|s| -s.amount).sum();
+        let name = self
+            .finance
+            .as_ref()
+            .and_then(|d| d.transactions.iter().find(|t| t.id == id))
+            .and_then(|t| t.provider_name.clone())
+            .unwrap_or_default();
+        let backend = ui.global::<Backend>();
+        backend.set_similar_provider(name.into());
+        backend.set_similar_count(similar.len() as i32);
+        backend.set_similar_total(money(total).into());
+        self.pending_similar = Some((similar.iter().map(|s| s.id).collect(), provider));
+        self.open_dialog(ui, "link-similar");
+    }
+
+    pub fn confirm_link_similar(&mut self, ui: &AppWindow) {
+        let Some((ids, provider)) = self.pending_similar.take() else {
+            return;
+        };
+        let count = ids.len();
+        self.mutate(
+            ui,
+            "finance.transaction.link_provider_many",
+            &format!("link {count} similar transactions to provider #{provider}"),
+            "Despesas associadas ao fornecedor.",
+            move |conn, actor, _| finance::link_provider_many(conn, actor, &ids, provider),
+            move |linked| format!("linked {linked} similar transactions to provider #{provider}"),
         );
     }
 
-    // --- Payments -----------------------------------------------------------------------
+    // --- Payers -------------------------------------------------------------------------
 
-    /// Fills the payment dialog from the current data.
-    fn fill_payment(&mut self, ui: &AppWindow, tx_id: i64) -> bool {
-        let Some(data) = self.finance.as_ref() else {
-            return false;
+    /// Opens the dialog that says which owner and unit an income came from.
+    pub fn open_identify(&mut self, ui: &AppWindow, id: i32) {
+        let (Some(row), Some(tx)) = (self.row_of(i64::from(id)), self.transaction(i64::from(id)))
+        else {
+            return;
         };
-        let Some(tx) = data.transactions.iter().find(|t| t.id == tx_id) else {
-            return false;
-        };
-        let today = self.today();
-        let balances = finance_balances(&data.charges, &data.payments, today);
-        let paid: i64 = data
-            .payments
-            .iter()
-            .filter(|p| p.transaction_id == tx_id)
-            .map(|p| p.amount)
-            .sum();
-        let available = tx.amount - paid;
-
-        let matches: Vec<MatchRow> = data
-            .payments
-            .iter()
-            .filter(|p| p.transaction_id == tx_id)
-            .filter_map(|p| {
-                let charge = balances
-                    .charges
-                    .iter()
-                    .find(|c| c.charge.id == p.charge_id)?;
-                Some(MatchRow {
-                    id: p.id as i32,
-                    title: format!("{} · {}", charge.charge.name, charge.charge.unit_label).into(),
-                    detail: format!("{} · {}", charge.charge.description, money(p.amount)).into(),
-                })
-            })
-            .collect();
-
-        // Charges of the payer first, then the rest, as the web dialog did.
-        let mut open: Vec<_> = balances
-            .charges
-            .iter()
-            .filter(|c| c.outstanding > 0)
-            .collect();
-        open.sort_by_key(|c| {
-            let theirs =
-                Some(c.charge.owner_id) == tx.owner_id && Some(c.charge.unit_id) == tx.unit_id;
-            !theirs
-        });
-        let options = std::iter::once("Selecionar quota".to_owned()).chain(open.iter().map(|c| {
-            format!(
-                "{} · {} · {} · {}",
-                c.charge.name,
-                c.charge.unit_label,
-                c.charge.description,
-                money(c.outstanding)
-            )
-        }));
-        let identity = match (tx.owner_id, tx.unit_id) {
+        let index = match (tx.owner_id, tx.unit_id) {
             (Some(r), Some(u)) => self
                 .accounts
                 .iter()
@@ -758,174 +745,18 @@ impl Controller {
                 .map_or(0, |i| i + 1),
             _ => 0,
         };
-
-        let Some(row) = self.row_of(tx_id) else {
-            return false;
-        };
         let backend = ui.global::<Backend>();
-        backend.set_pay_target(tx_row(&row));
-        backend.set_pay_available(money(available).into());
-        backend.set_pay_can_allocate(available > 0);
-        backend.set_pay_matches(model(matches));
-        backend.set_pay_charge_options(strings(options));
-        backend.set_pay_identity_index(identity as i32);
-        backend.set_pay_amount("".into());
-        backend.set_pay_nonce(backend.get_pay_nonce() + 1);
-        self.pay = Some(PayState {
-            tx_id,
-            available,
-            charges: open.iter().map(|c| (c.charge.id, c.outstanding)).collect(),
-        });
-        true
+        backend.set_identify_target(tx_row(&row));
+        backend.set_identify_index(index as i32);
+        self.open_dialog(ui, "identify");
     }
 
-    pub fn open_payment(&mut self, ui: &AppWindow, id: i32) {
-        if self.fill_payment(ui, i64::from(id)) {
-            self.open_dialog(ui, "payment");
-        }
-    }
-
-    /// Suggests the amount to assign when a charge is picked.
-    pub fn pay_pick_charge(&mut self, ui: &AppWindow, index: i32) {
-        let suggestion = self
-            .pay
-            .as_ref()
-            .zip(usize::try_from(index - 1).ok())
-            .and_then(|(pay, i)| pay.charges.get(i).map(|(_, due)| pay.available.min(*due)))
-            .map_or(String::new(), amount_input);
-        ui.global::<Backend>().set_pay_amount(suggestion.into());
-    }
-
-    /// Re-reads everything after a change made inside the payment dialog, which stays open.
-    fn after_payment_change(&mut self, ui: &AppWindow, ok: bool, tx_id: i64) {
-        if ok {
-            self.fill_payment(ui, tx_id);
-        }
-    }
-
-    pub fn allocate(
-        &mut self,
-        ui: &AppWindow,
-        tx_id: i32,
-        charge: i32,
-        amount: &str,
-        remember: bool,
-    ) {
-        let tx_id = i64::from(tx_id);
-        let intent = format!("allocate a payment from transaction #{tx_id}");
-        let parsed = (|| {
-            let charge_id = usize::try_from(charge - 1)
-                .ok()
-                .and_then(|i| self.pay.as_ref()?.charges.get(i).map(|(id, _)| *id))
-                .ok_or_else(|| invalid("Selecione uma quota."))?;
-            let cents = parse_money(amount)?;
-            Ok::<_, ServiceError>((charge_id, cents))
-        })();
-        let (charge_id, cents) = match parsed {
-            Ok(value) => value,
-            Err(error) => {
-                return self.reject(
-                    ui,
-                    "finance.payment.allocate",
-                    &self.actor(),
-                    &intent,
-                    &error,
-                )
-            }
-        };
-        self.keep_dialog = true;
-        let ok = self.mutate(
-            ui,
-            "finance.payment.allocate",
-            &intent,
-            "Pagamento associado.",
-            move |conn, actor, _| finance::allocate(conn, actor, tx_id, charge_id, cents, remember),
-            move |()| {
-                format!(
-                    "allocated {} from transaction #{tx_id} to charge #{charge_id}{}",
-                    money(cents),
-                    if remember {
-                        " and remembered the payer name"
-                    } else {
-                        ""
-                    }
-                )
-            },
-        );
-        self.after_payment_change(ui, ok, tx_id);
-    }
-
-    /// Assigns an identified payment (or, with a negative `tx_id`, every identified payment) to
-    /// its owner's oldest unpaid quotas.
-    pub fn auto_allocate(&mut self, ui: &AppWindow, tx_id: i32) {
-        let one = (tx_id >= 0).then_some(i64::from(tx_id));
-        let intent = match one {
-            Some(id) => format!("assign transaction #{id} to the oldest unpaid quotas"),
-            None => "assign every identified payment to the oldest unpaid quotas".to_owned(),
-        };
-        let result = std::cell::Cell::new(finance::AutoAllocated::default());
-        self.keep_dialog = one.is_some();
-        let ok = self.mutate(
-            ui,
-            "finance.payment.auto_allocate",
-            &intent,
-            "Pagamentos associados.",
-            |conn, actor, _| {
-                let done = finance::auto_allocate(conn, actor, one)?;
-                result.set(done);
-                Ok(done)
-            },
-            |done| {
-                format!(
-                    "assigned {} to {} quotas from {} movements, oldest due date first",
-                    money(done.amount),
-                    done.charges,
-                    done.movements
-                )
-            },
-        );
-        if ok {
-            let done = result.get();
-            let text = if done.movements == 0 {
-                "Nada para associar: os pagamentos identificados já estão todos associados."
-                    .to_owned()
-            } else {
-                format!(
-                    "{} associados a {} {}.",
-                    money(done.amount),
-                    done.charges,
-                    if done.charges == 1 { "quota" } else { "quotas" }
-                )
-            };
-            self.notice(ui, "success", &text);
-        }
-        if let Some(id) = one {
-            self.after_payment_change(ui, ok, id);
-        }
-    }
-
-    pub fn unallocate(&mut self, ui: &AppWindow, payment_id: i32) {
-        let payment_id = i64::from(payment_id);
-        let Some(tx_id) = self.pay.as_ref().map(|p| p.tx_id) else {
-            return;
-        };
-        self.keep_dialog = true;
-        let ok = self.mutate(
-            ui,
-            "finance.payment.unallocate",
-            &format!("remove payment allocation #{payment_id}"),
-            "Associação removida.",
-            move |conn, actor, _| finance::unallocate(conn, actor, payment_id),
-            move |()| format!("removed payment allocation #{payment_id}"),
-        );
-        self.after_payment_change(ui, ok, tx_id);
-    }
-
+    /// Links an income to the owner and unit it came from (index 0: to none). It then counts
+    /// towards that account's quotas, oldest first.
     pub fn identify(&mut self, ui: &AppWindow, tx_id: i32, account: i32, remember: bool) {
         let tx_id = i64::from(tx_id);
         let who = self.account_at(account);
-        self.keep_dialog = true;
-        let ok = self.mutate(
+        self.mutate(
             ui,
             "finance.transaction.identify",
             &format!("identify the payer of transaction #{tx_id}"),
@@ -954,122 +785,13 @@ impl Controller {
                 )
             },
         );
-        self.after_payment_change(ui, ok, tx_id);
     }
 
-    // --- Tags ---------------------------------------------------------------------------
-
-    /// `id` of -1 starts a new tag.
-    pub fn open_tag(&mut self, ui: &AppWindow, id: i32) {
-        let draft = if id < 0 {
-            TagDraft {
-                id: -1,
-                name: "".into(),
-                pattern: "".into(),
-                match_index: 0,
-                category_index: 0,
-                account_index: 0,
-            }
-        } else {
-            let Some(tag) = self
-                .finance
-                .as_ref()
-                .and_then(|d| d.tags.iter().find(|t| t.tag.id == i64::from(id)))
-            else {
-                return;
-            };
-            // A provider's names are edited with the provider, so the two never disagree.
-            if let Some(provider) = tag.provider_id {
-                return self.open_provider_tag(ui, provider as i32, id);
-            }
-            let account = match (tag.tag.owner_id, tag.tag.unit_id) {
-                (Some(r), Some(u)) => self
-                    .accounts
-                    .iter()
-                    .position(|a| *a == (r, u))
-                    .map_or(0, |i| i + 1),
-                _ => 0,
-            };
-            TagDraft {
-                id,
-                name: tag.tag.name.clone().into(),
-                pattern: tag.tag.pattern.clone().into(),
-                match_index: MATCH_TYPES
-                    .iter()
-                    .position(|m| *m == tag.tag.match_type)
-                    .unwrap_or(0) as i32,
-                category_index: TAG_CATEGORIES
-                    .iter()
-                    .position(|c| *c == tag.tag.category)
-                    .unwrap_or(0) as i32,
-                account_index: account as i32,
-            }
-        };
-        ui.global::<Backend>().set_tag_draft(draft);
-        self.open_dialog(ui, "tag");
-    }
-
-    pub fn save_tag(
-        &mut self,
-        ui: &AppWindow,
-        (id, name, pattern, matching, category, account): (i32, &str, &str, i32, i32, i32),
-    ) {
-        let existing = (id >= 0).then_some(i64::from(id));
-        let event = if existing.is_some() {
-            "finance.tag.update"
-        } else {
-            "finance.tag.create"
-        };
-        let category = TAG_CATEGORIES
-            .get(category.max(0) as usize)
-            .copied()
-            .unwrap_or(TagCategory::Recurring);
-        let who = (category == TagCategory::OwnerPayment)
-            .then(|| self.account_at(account))
-            .flatten();
-        let input = TagInput {
-            name: name.to_owned(),
-            pattern: pattern.to_owned(),
-            match_type: MATCH_TYPES
-                .get(matching.max(0) as usize)
-                .copied()
-                .unwrap_or(MatchType::Exact),
-            category,
-            owner_id: who.map(|(r, _)| r),
-            unit_id: who.map(|(_, u)| u),
-        };
-        let note = format!(
-            "{} tag {} ({} match on {}, category {})",
-            if existing.is_some() {
-                "updated"
-            } else {
-                "created"
-            },
-            quote(&input.name, 160),
-            input.match_type.as_str(),
-            quote(&input.pattern, 500),
-            input.category.as_str()
-        );
-        self.mutate(
-            ui,
-            event,
-            &format!("save the tag {}", quote(name, 160)),
-            "Etiqueta guardada.",
-            move |conn, actor, _| {
-                finance::save_tag(conn, actor, &input, existing).map_err(|error| match error {
-                    ServiceError::Duplicate(_) => ServiceError::Rejected(
-                        "Já existe uma etiqueta com este nome de correspondência e direção.".into(),
-                    ),
-                    other => other,
-                })
-            },
-            move |tag_id| format!("{note} (tag #{tag_id})"),
-        );
-    }
+    // --- Statement names ----------------------------------------------------------------
 
     pub fn open_tag_remove(&mut self, ui: &AppWindow, id: i32) {
-        // Read from the database, as tags are removed from the provider screen too.
-        let Some(name) = condo_db::finance::tag_label(&self.conn, i64::from(id)) else {
+        // Read from the database, as names are removed from the provider screen too.
+        let Some(name) = condo_db::finance::name_label(&self.conn, i64::from(id)) else {
             return;
         };
         let backend = ui.global::<Backend>();
@@ -1082,11 +804,11 @@ impl Controller {
         let id = i64::from(id);
         self.mutate(
             ui,
-            "finance.tag.delete",
-            &format!("remove tag #{id}"),
-            "Etiqueta removida. Os movimentos anteriores foram preservados.",
-            move |conn, actor, _| finance::delete_tag(conn, actor, id),
-            move |()| format!("removed tag #{id}; previously tagged movements were preserved"),
+            "finance.name.delete",
+            &format!("remove statement name #{id}"),
+            "Nome removido. Os movimentos anteriores foram preservados.",
+            move |conn, actor, _| finance::delete_name(conn, actor, id),
+            move |()| format!("removed statement name #{id}; linked movements were preserved"),
         );
     }
 
@@ -1099,12 +821,7 @@ impl Controller {
             .iter()
             .map(|t| t.to_bank_transaction())
             .collect();
-        Some(financial_report(
-            &transactions,
-            &data.charges,
-            &data.payments,
-            self.today(),
-        ))
+        Some(financial_report(&transactions, &data.charges, self.today()))
     }
 
     pub fn open_report(&mut self, ui: &AppWindow) {
@@ -1158,7 +875,7 @@ impl Controller {
             .iter()
             .map(|t| t.to_bank_transaction())
             .collect();
-        let report = annual_report(&transactions, &data.charges, &data.payments, year, today);
+        let report = annual_report(&transactions, &data.charges, year, today);
         let html = report_document(&report, today);
 
         let Some(destination) = self
@@ -1258,33 +975,10 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(on_open_classify, |c, ui, id| c.open_classify(&ui, id));
     on!(on_classify, |c, ui, id, category, remember| c
         .classify(&ui, id, category, remember));
-    on!(on_open_payment, |c, ui, id| c.open_payment(&ui, id));
-    on!(on_pay_pick_charge, |c, ui, i| c.pay_pick_charge(&ui, i));
-    on!(on_allocate, |c, ui, id, charge, amount, remember| c
-        .allocate(&ui, id, charge, amount.as_str(), remember));
-    on!(on_auto_allocate, |c, ui, id| c.auto_allocate(&ui, id));
-    on!(on_unallocate, |c, ui, id| c.unallocate(&ui, id));
+    on!(on_open_identify, |c, ui, id| c.open_identify(&ui, id));
     on!(on_identify, |c, ui, id, account, remember| c
         .identify(&ui, id, account, remember));
-    on!(on_open_tag, |c, ui, id| c.open_tag(&ui, id));
-    on!(on_save_tag, |c,
-                      ui,
-                      id,
-                      name,
-                      pattern,
-                      matching,
-                      category,
-                      account| c.save_tag(
-        &ui,
-        (
-            id,
-            name.as_str(),
-            pattern.as_str(),
-            matching,
-            category,
-            account
-        )
-    ));
+    on!(on_confirm_link_similar, |c, ui| c.confirm_link_similar(&ui));
     on!(on_open_tag_remove, |c, ui, id| c.open_tag_remove(&ui, id));
     on!(on_confirm_tag_remove, |c, ui, id| c
         .confirm_tag_remove(&ui, id));

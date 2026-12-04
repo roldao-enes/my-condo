@@ -1,7 +1,7 @@
 //! What the Fornecedores screen shows: each provider with its details and the names it appears
 //! under in the bank statement, as plain data.
 
-use condo_core::tags::MatchType;
+use condo_core::names::MatchType;
 use condo_db::providers::Provider;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,7 +9,6 @@ pub struct NameRow {
     pub id: i64,
     pub pattern: String,
     pub matching: &'static str,
-    pub category: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,13 +53,12 @@ pub fn rows(providers: &[Provider]) -> Vec<ProviderRow> {
             iban: p.iban_display().unwrap_or_default(),
             note: p.note.clone().unwrap_or_default(),
             names: p
-                .tags
+                .names
                 .iter()
                 .map(|t| NameRow {
                     id: t.id,
                     pattern: t.pattern.clone(),
                     matching: matching_label(t.match_type),
-                    category: t.category.label(),
                 })
                 .collect(),
         })
@@ -71,8 +69,7 @@ pub fn rows(providers: &[Provider]) -> Vec<ProviderRow> {
 mod tests {
     use super::*;
     use condo_core::providers::ProviderKind;
-    use condo_core::tags::TagCategory;
-    use condo_db::providers::ProviderTag;
+    use condo_db::providers::ProviderName;
 
     #[test]
     fn shows_details_with_the_iban_in_groups_and_blanks_for_what_is_missing() {
@@ -85,11 +82,10 @@ mod tests {
             phone: None,
             iban: Some("PT50000201231234567890154".into()),
             note: None,
-            tags: vec![ProviderTag {
+            names: vec![ProviderName {
                 id: 7,
                 pattern: "ARIA ENERGIA".into(),
                 match_type: MatchType::Contains,
-                category: TagCategory::Recurring,
             }],
         };
         let rows = rows(&[provider]);
@@ -97,7 +93,6 @@ mod tests {
         assert_eq!(rows[0].iban, "PT50 0002 0123 1234 5678 9015 4");
         assert_eq!((rows[0].contact.as_str(), rows[0].phone.as_str()), ("", ""));
         assert_eq!(rows[0].names[0].matching, "Contém nome");
-        assert_eq!(rows[0].names[0].category, "Recorrente");
         assert_eq!(subtitle(0), "Nenhum fornecedor registado");
         assert_eq!(subtitle(1), "1 fornecedor");
         assert_eq!(subtitle(3), "3 fornecedores");
