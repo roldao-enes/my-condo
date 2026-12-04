@@ -4,8 +4,8 @@
 //! person can read, diff and keep in a folder:
 //!
 //! ```text
-//! condo-base.json    users, settings, units, people, occupancies, providers, notes, finance tags
-//! condo-2024.json    that year's movements, charges, payments, announcements (with their email
+//! condo-base.json    users, settings, units, people, occupancies, providers, notes, link names
+//! condo-2024.json    that year's movements, charges, announcements (with their email
 //!                    jobs and attempts) and audit events
 //! condo-2025.json    ...
 //! ```
@@ -14,10 +14,9 @@
 //! Importing replaces **everything** (including the users and the settings) in one transaction,
 //! after a safety copy of the current data has been taken.
 //!
-//! Which year a row belongs to: movements by `date`, charges by `due_date`, payments by their
-//! movement's year, announcements, email jobs/attempts and audit events by when they were created.
-//! A payment can settle a charge from another year, so the files of those years must be imported
-//! together; [`load`] refuses a selection that leaves a reference dangling.
+//! Which year a row belongs to: movements by `date`, charges by `due_date`, announcements, email
+//! jobs/attempts and audit events by when they were created. [`load`] refuses a selection that
+//! leaves a reference dangling.
 //!
 //! The files contain password hashes and the SMTP password. They are written readable by their
 //! owner only (on Unix), but they are only as safe as the place they are kept.
@@ -42,7 +41,11 @@ pub const FORMAT: &str = "my-condo-export";
 ///
 /// * 2: `residents` became `people`, and owners and residents are told apart (schema 3). Files
 ///   of format 1 (schema 1 or 2) are still read; see [`upgrade_legacy`].
-pub const FORMAT_VERSION: u32 = 2;
+/// * 3: finance tags became link names, and a movement no longer has a tag or a category (schema
+///   10). Older files are still read; see [`names_from_tags`].
+/// * 4: payments are no longer allocated to quotas: income is linked to an account and covers its
+///   quotas oldest first (schema 11). Older files are still read; see [`drop_allocations`].
+pub const FORMAT_VERSION: u32 = 4;
 /// File name of the file with everything that does not belong to a year.
 pub const BASE_FILE: &str = "condo-base.json";
 
@@ -60,7 +63,7 @@ const BASE_TABLES: [&str; 8] = [
     "occupancies",
     "providers",
     "notes",
-    "finance_tags",
+    "link_names",
 ];
 
 /// A table whose rows are split by year. `from` selects its rows as `t` (joining what is needed
@@ -72,7 +75,7 @@ struct YearTable {
 }
 
 /// Year tables in load order (parents before children).
-const YEAR_TABLES: [YearTable; 9] = [
+const YEAR_TABLES: [YearTable; 8] = [
     YearTable {
         name: "finance_transactions",
         from: "finance_transactions t",
@@ -82,11 +85,6 @@ const YEAR_TABLES: [YearTable; 9] = [
         name: "finance_charges",
         from: "finance_charges t",
         year: "substr(t.due_date, 1, 4)",
-    },
-    YearTable {
-        name: "finance_payments",
-        from: "finance_payments t JOIN finance_transactions x ON x.id = t.transaction_id",
-        year: "substr(x.date, 1, 4)",
     },
     YearTable {
         name: "announcements",
@@ -411,6 +409,7 @@ impl ImportPlan {
 pub fn load(paths: &[PathBuf]) -> Result<ImportPlan, PortableError> {
     let mut base: Option<Envelope> = None;
     let mut years: BTreeMap<i32, Envelope> = BTreeMap::new();
+    let mut provider_of_tag: BTreeMap<i64, i64> = BTreeMap::new();
     for path in paths {
         let name = path
             .file_name()
@@ -425,6 +424,7 @@ pub fn load(paths: &[PathBuf]) -> Result<ImportPlan, PortableError> {
             return Err(PortableError::TooNew);
         }
         upgrade_legacy(&mut envelope);
+        names_from_tags(&mut envelope, &mut provider_of_tag);
         let allowed: Vec<&str> = match envelope.kind {
             Kind::Base => BASE_TABLES.to_vec(),
             Kind::Year => YEAR_TABLES.iter().map(|t| t.name).collect(),
@@ -450,6 +450,10 @@ pub fn load(paths: &[PathBuf]) -> Result<ImportPlan, PortableError> {
             }
         }
     }
+    for envelope in years.values_mut() {
+        drop_tags_from_movements(envelope, &provider_of_tag);
+    }
+    drop_allocations(&mut years);
     let base = base.ok_or(PortableError::MissingBase)?;
     if base.rows("users").is_empty() {
         return Err(PortableError::NoUsers);
@@ -591,6 +595,120 @@ fn upgrade_legacy(envelope: &mut Envelope) {
     envelope.schema_version = 3;
 }
 
+/// Turns the finance tags of a file written before schema 10 into link names (provider names and
+/// owner payer names; expense tags that named no provider are dropped, as the upgrade does) and
+/// remembers which provider each tag stood for, so the movements it classified can be linked.
+fn names_from_tags(envelope: &mut Envelope, provider_of_tag: &mut BTreeMap<i64, i64>) {
+    let Some(tags) = envelope.tables.remove("finance_tags") else {
+        return;
+    };
+    envelope.sequences.remove("finance_tags");
+    let mut names: Vec<Row> = Vec::new();
+    for tag in tags {
+        let number = |key: &str| tag.get(key).and_then(Value::as_i64);
+        let (provider, owner, unit) = match tag.get("direction").and_then(Value::as_str) {
+            Some("debit") => (number("provider_id"), None, None),
+            _ => (None, number("owner_id"), number("unit_id")),
+        };
+        if !(provider.is_some() || (owner.is_some() && unit.is_some())) {
+            continue;
+        }
+        if let (Some(id), Some(provider)) = (number("id"), provider) {
+            provider_of_tag.insert(id, provider);
+        }
+        let mut name = Row::new();
+        name.insert("id".to_owned(), (names.len() as i64 + 1).into());
+        for key in ["pattern", "match_type", "created_by"] {
+            name.insert(key.to_owned(), tag.get(key).cloned().unwrap_or(Value::Null));
+        }
+        name.insert("provider_id".to_owned(), provider.into());
+        name.insert("owner_id".to_owned(), owner.into());
+        name.insert("unit_id".to_owned(), unit.into());
+        names.push(name);
+    }
+    if !names.is_empty() {
+        envelope
+            .sequences
+            .insert("link_names".to_owned(), names.len() as i64);
+    }
+    envelope.tables.insert("link_names".to_owned(), names);
+}
+
+/// Movements of a file written before schema 10 carry a tag and a category: the provider the tag
+/// stood for becomes the movement's link, and both columns go.
+fn drop_tags_from_movements(envelope: &mut Envelope, provider_of_tag: &BTreeMap<i64, i64>) {
+    for row in envelope
+        .tables
+        .get_mut("finance_transactions")
+        .into_iter()
+        .flatten()
+    {
+        let tag = row.remove("tag_id").and_then(|v| v.as_i64());
+        row.remove("category");
+        let linked = row.get("provider_id").is_some_and(|v| !v.is_null());
+        if let (false, Some(provider)) = (linked, tag.and_then(|t| provider_of_tag.get(&t))) {
+            row.insert("provider_id".to_owned(), (*provider).into());
+        }
+    }
+}
+
+/// Files written before schema 11 hold payments allocated to quotas. The income that paid quotas
+/// is linked to the account whose quotas it paid most (as the upgrade does), and the payments go.
+fn drop_allocations(years: &mut BTreeMap<i32, Envelope>) {
+    let account_of_charge: BTreeMap<i64, (i64, i64)> = years
+        .values()
+        .flat_map(|e| e.rows("finance_charges"))
+        .filter_map(|c| {
+            Some((
+                c.get("id")?.as_i64()?,
+                (c.get("owner_id")?.as_i64()?, c.get("unit_id")?.as_i64()?),
+            ))
+        })
+        .collect();
+    // What each movement paid, by account.
+    let mut paid: BTreeMap<i64, BTreeMap<(i64, i64), i64>> = BTreeMap::new();
+    for payment in years.values().flat_map(|e| e.rows("finance_payments")) {
+        let (Some(transaction), Some(charge), Some(amount)) = (
+            payment.get("transaction_id").and_then(Value::as_i64),
+            payment.get("charge_id").and_then(Value::as_i64),
+            payment.get("amount").and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        if let Some(account) = account_of_charge.get(&charge) {
+            *paid
+                .entry(transaction)
+                .or_default()
+                .entry(*account)
+                .or_default() += amount;
+        }
+    }
+    for envelope in years.values_mut() {
+        envelope.tables.remove("finance_payments");
+        envelope.sequences.remove("finance_payments");
+        for row in envelope
+            .tables
+            .get_mut("finance_transactions")
+            .into_iter()
+            .flatten()
+        {
+            row.remove("auto_apply");
+            let linked = row.get("owner_id").is_some_and(|v| !v.is_null());
+            let id = row.get("id").and_then(Value::as_i64);
+            if let (false, Some(accounts)) = (linked, id.and_then(|id| paid.get(&id))) {
+                // Most paid first; the lower owner and unit on a tie.
+                let best = accounts
+                    .iter()
+                    .max_by_key(|(account, amount)| (**amount, std::cmp::Reverse(**account)));
+                if let Some(((owner, unit), _)) = best {
+                    row.insert("owner_id".to_owned(), (*owner).into());
+                    row.insert("unit_id".to_owned(), (*unit).into());
+                }
+            }
+        }
+    }
+}
+
 /// The triggers that keep one active owner and one active resident per unit. They guard new
 /// writes only, and an import restores data that may predate the rule (co-owners kept by the
 /// upgrade), so they are taken off while loading and put back, unchanged, afterwards.
@@ -601,7 +719,7 @@ const ROLE_TRIGGERS: &str = "SELECT name, sql FROM sqlite_master
 fn replace_everything(conn: &mut Connection, plan: &ImportPlan) -> Result<(), PortableError> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // References between rows are checked once, at the end, so the load order does not matter
-    // between files (a payment can point at a charge of another year).
+    // between files.
     tx.pragma_update(None, "defer_foreign_keys", true)?;
 
     let triggers: Vec<(String, String)> = tx
@@ -680,8 +798,8 @@ mod tests {
         Utc.with_ymd_and_hms(2025, 6, 15, 12, 30, 0).unwrap()
     }
 
-    /// One row in every table, spread over 2024 and 2025, with a 2025 payment settling a 2024
-    /// charge and a unit id that was handed out and then deleted.
+    /// One row in every table, spread over 2024 and 2025, with a unit id that was handed out and
+    /// then deleted.
     fn populate(conn: &Connection) {
         let a = "a".repeat(64);
         let b = "b".repeat(64);
@@ -700,16 +818,16 @@ mod tests {
              INSERT INTO notes (id, kind, title, body, color, status, pinned, done_at) VALUES
                (1, 'note', 'Chave da arrecadação', NULL, 'sand', 'open', 1, NULL),
                (2, 'task', 'Pedir orçamento do elevador', 'Três propostas', 'blue', 'done', 0, '2025-02-01T09:00:00.000Z');
-             INSERT INTO finance_tags (id, name, pattern, match_type, direction, category, owner_id, unit_id, created_by) VALUES
-               (1, 'Limpeza', 'CLEAN', 'contains', 'debit', 'recurring', NULL, NULL, 1),
-               (2, 'Rita', 'RITA', 'exact', 'credit', 'resident_payment', 1, 1, 1);
-             INSERT INTO finance_transactions (id, fingerprint, date, value_date, description, amount, balance, category, imported_by, tag_id, owner_id, unit_id) VALUES
-               (1, '{a}', '2024-12-30', '2024-12-30', 'CLEAN DEC', -5000, 95000, 'recurring', 1, 1, NULL, NULL),
-               (2, '{b}', '2025-01-05', '2025-01-05', 'RITA', 12000, 107000, 'unclassified', 1, 2, 1, 1);
+             INSERT INTO providers (id, kind, name) VALUES (1, 'cleaning', 'Limpeza');
+             INSERT INTO link_names (id, pattern, match_type, provider_id, owner_id, unit_id, created_by) VALUES
+               (1, 'CLEAN', 'contains', 1, NULL, NULL, 1),
+               (2, 'RITA', 'exact', NULL, 1, 1, 1);
+             INSERT INTO finance_transactions (id, fingerprint, date, value_date, description, amount, balance, imported_by, provider_id, owner_id, unit_id) VALUES
+               (1, '{a}', '2024-12-30', '2024-12-30', 'CLEAN DEC', -5000, 95000, 1, 1, NULL, NULL),
+               (2, '{b}', '2025-01-05', '2025-01-05', 'RITA', 12000, 107000, 1, NULL, 1, 1);
              INSERT INTO finance_charges (id, owner_id, unit_id, description, due_date, amount, created_by) VALUES
                (1, 1, 1, 'Quota 2024-12', '2024-12-31', 12000, 1),
                (2, 1, 1, 'Quota 2025-01', '2025-01-31', 12000, 1);
-             INSERT INTO finance_payments (id, transaction_id, charge_id, amount) VALUES (1, 2, 1, 12000);
              INSERT INTO announcements (id, subject, body, status, created_by, created_at, queued_at) VALUES
                (1, 'Obras', 'Texto', 'queued', 1, '2024-11-01T10:00:00.000Z', '2024-11-01T10:05:00.000Z'),
                (2, 'Reunião', 'Texto', 'draft', 1, '2025-03-01T10:00:00.000Z', NULL);
@@ -827,7 +945,7 @@ mod tests {
         assert_eq!(counts(&base, "users"), 2);
         assert_eq!(counts(&base, "app_settings"), 2);
         assert_eq!(counts(&base, "units"), 2);
-        assert_eq!(counts(&base, "finance_tags"), 2);
+        assert_eq!(counts(&base, "link_names"), 2);
         assert_eq!(counts(&base, "notes"), 2, "notes belong to no year");
         assert_eq!(
             counts(&base, "finance_transactions"),
@@ -846,7 +964,6 @@ mod tests {
         for (table, expected) in [
             ("finance_transactions", 1),
             ("finance_charges", 1),
-            ("finance_payments", 0),
             ("announcements", 1),
             ("email_jobs", 1),
             ("email_attempts", 1),
@@ -858,8 +975,6 @@ mod tests {
         for (table, expected) in [
             ("finance_transactions", 1),
             ("finance_charges", 1),
-            // The payment belongs to the year of its movement, though it settles a 2024 charge.
-            ("finance_payments", 1),
             ("announcements", 1),
             ("email_jobs", 0),
             ("email_attempts", 0),
@@ -994,7 +1109,7 @@ mod tests {
     fn years_that_are_not_selected_are_wiped_too() {
         let dir = tempfile::tempdir().unwrap();
         let (_source, summary) = export_populated(dir.path());
-        // 2024 stands alone: its charge is settled by a 2025 payment that is not selected.
+        // 2024 stands alone: the income that covers its quota is a 2025 movement, not selected.
         let chosen = vec![file(&summary, BASE_FILE), file(&summary, "condo-2024.json")];
         let plan = load(&chosen).unwrap();
         assert_eq!(plan.summary().years, [2024]);
@@ -1003,7 +1118,6 @@ mod tests {
         apply(&mut target, &plan, &dir.path().join("backups"), now()).unwrap();
         let count = |sql: &str| -> i64 { target.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT count(*) FROM finance_transactions"), 1);
-        assert_eq!(count("SELECT count(*) FROM finance_payments"), 0);
         assert_eq!(count("SELECT count(*) FROM announcements"), 1);
         assert_eq!(count("SELECT count(*) FROM audit_events"), 1);
         assert_eq!(
@@ -1011,17 +1125,6 @@ mod tests {
             2,
             "base data is always replaced"
         );
-    }
-
-    #[test]
-    fn a_payment_without_the_year_of_its_charge_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_source, summary) = export_populated(dir.path());
-        let chosen = vec![file(&summary, BASE_FILE), file(&summary, "condo-2025.json")];
-        match load(&chosen) {
-            Err(PortableError::BrokenReferences(table)) => assert_eq!(table, "finance_payments"),
-            other => panic!("expected broken references, got {other:?}"),
-        }
     }
 
     #[test]
@@ -1245,6 +1348,40 @@ mod tests {
             if let Some(rows) = tables.remove("people") {
                 tables.insert("residents".into(), rows);
             }
+            // Names were tags back then, and a movement carried its tag and a category.
+            if let Some(names) = tables.remove("link_names") {
+                let tags: Vec<Value> = names
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| {
+                        let expense = !n["provider_id"].is_null();
+                        serde_json::json!({
+                            "id": n["id"], "name": "Nome", "pattern": n["pattern"],
+                            "match_type": n["match_type"],
+                            "direction": if expense { "debit" } else { "credit" },
+                            "category": if expense { "recurring" } else { "resident_payment" },
+                            "provider_id": n["provider_id"], "owner_id": n["owner_id"],
+                            "unit_id": n["unit_id"], "created_by": n["created_by"],
+                        })
+                    })
+                    .collect();
+                tables.insert("finance_tags".into(), tags.into());
+            }
+            for row in tables
+                .get_mut("finance_transactions")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                row["category"] = "unclassified".into();
+                row["tag_id"] = if row["description"] == "CLEAN DEC" {
+                    1.into()
+                } else {
+                    2.into()
+                };
+                row.as_object_mut().unwrap().remove("provider_id");
+            }
             for (table, new, old) in [
                 ("occupancies", "person_id", "resident_id"),
                 ("email_jobs", "person_id", "resident_id"),
@@ -1295,6 +1432,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!((people, holder), (2, 1));
+        // The tags became link names, and the expense they classified is linked to its provider.
+        let (names, linked): (i64, Option<i64>) = target
+            .query_row(
+                "SELECT (SELECT count(*) FROM link_names),
+                        (SELECT provider_id FROM finance_transactions WHERE id = 1)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((names, linked), (2, Some(1)));
     }
 
     #[test]
