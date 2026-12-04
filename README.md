@@ -32,10 +32,11 @@ Europe/Lisbon time zone.
 
 **Finances**
 - Bank statement import (Portuguese number formats such as `1.234,56`), safe against duplicates.
-- Expense classification as unclassified, recurring or extraordinary, driven by a name registry of
-  exact and "contains" tags (accent- and case-insensitive).
-- Owner quotas (charges), payment matching including partial payments, overdue balances and
-  reversible matches.
+- Expenses linked to the provider they paid (electricity, insurance, ...), automatically through
+  statement names (exact and "contains", accent- and case-insensitive), or by hand.
+- Income identified with an owner covers their quotas oldest first, so debt and quotas paid
+  follow without matching payments by hand.
+- Owner quotas (charges), credit from identified income and overdue balances.
 - Finance dashboard and a financial report you can copy to the clipboard for pasting into Word.
 - Annual financial report for the current year, saved as a standalone HTML page that opens in a browser or in Word.
 
@@ -48,7 +49,7 @@ Europe/Lisbon time zone.
 - Append-only JSON Lines audit log, rotated by size.
 - Backup and restore of the database (consistent snapshots, written atomically).
 - Export and import of all data as JSON: one base file (users, settings, units, people,
-  occupancies, tags) plus one file per year (movements, charges, payments, announcements, email
+  occupancies, statement names) plus one file per year (movements, charges, announcements, email
   jobs, audit events). Import is validated in a scratch database first, saves a safety copy, then
   replaces everything in a single transaction.
 - Demo data loader for trying the app on an empty database.
@@ -80,7 +81,7 @@ A Cargo workspace in [crates/](crates/). Dependencies point one way:
 
 | Crate | Responsibility |
 |---|---|
-| [condo-core](crates/condo-core) | Pure domain logic, no I/O: money as `i64` cents, pt-PT formatting and collation, statement parser, tag matching, balances, financial report, occupancy, recipient and retry rules, login throttle |
+| [condo-core](crates/condo-core) | Pure domain logic, no I/O: money as `i64` cents, pt-PT formatting and collation, statement parser, name matching, balances, financial report, occupancy, recipient and retry rules, login throttle |
 | [condo-audit](crates/condo-audit) | Append-only, size-rotated JSON Lines audit log |
 | [condo-db](crates/condo-db) | SQLite schema, migrations and every transactional service (residency, finance, announcements, email queue, auth, settings, demo data) |
 | [condo-mail](crates/condo-mail) | SMTP transport, retrying queue runner, SMTP settings storage |

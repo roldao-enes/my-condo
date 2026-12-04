@@ -20,7 +20,7 @@ One administrator runs one condominium, on one computer, with no server. All dat
 file. The app covers these jobs:
 
 1. **Residency**: which units exist, who owns them and who lives in them.
-2. **Finances**: import the bank statement, sort expenses, bill owners, match payments to bills.
+2. **Finances**: import the bank statement, link expenses to providers, bill owners, see how much of their quotas each has paid.
 3. **Budget**: plan the year's costs and split them equally between owners as quotas.
 4. **Announcements**: email the owners, with a retrying queue.
 5. **Notes**: the administrator's post-its and task backlog (section 6b).
@@ -38,8 +38,8 @@ Everything is audited, nothing is deleted without a trace, and every change is a
 | Relationship (occupancy) | Relação | A dated link between a person, a unit and a role (owner or resident). |
 | Movement (transaction) | Movimento | One line of the bank statement. Positive = income, negative = expense. |
 | Charge / quota | Quota | An amount an owner owes for a unit, with a due date. |
-| Payment (allocation) | Pagamento | An amount of one income movement assigned to one charge. |
-| Tag | Etiqueta | A saved bank-statement name that classifies movements automatically. |
+| Credit | Crédito | An income linked to an owner's account. It covers that account's quotas, oldest first. |
+| Statement name | Nome no extrato | A name in the bank statement saved on a provider (expenses) or on an owner's account (income), so imports link movements automatically. |
 | Provider | Fornecedor | A company that serves the condominium (electricity, water, ...). |
 | Budget | Orçamento | The planned costs and fund for one year. |
 | Fund | Fundo | The monetary reserve the budget tops up each year. |
@@ -142,34 +142,34 @@ A relationship = *person + unit + role (`owner` or `resident`) + start date + op
 | **FIN-8** | **Duplicates are skipped safely.** Each row gets a fingerprint (SHA-256 of date, value date, description, amount, balance, plus its occurrence number inside the file). A row already in the database is skipped. So overlapping statements and re-imports are harmless, while two genuinely identical rows in one file are both kept. |
 | **FIN-9** | Statements may be oldest-first or newest-first. The app detects the order and normalises it. |
 | **FIN-10** | The import reports how many rows were **imported** and how many were **skipped**, and is audited. |
-| **FIN-11** | Each imported movement is checked against the saved tags (section 3.2) and classified on the spot if exactly one tag clearly fits. |
+| **FIN-11** | Each imported movement is checked against the saved statement names (section 3.2) and linked on the spot if exactly one name clearly fits: an expense is linked to the name's provider, and income is identified with the name's owner and unit and applied to their quotas (PAY-11). |
 
-### 3.2 Classifying expenses and the tag registry
+### 3.2 Linking movements: providers, owners and statement names
 
-An expense (negative movement) is **unclassified**, **recurring** (`recorrente`) or **extraordinary** (`extraordinária`). Income is not classified this way. It is identified with an owner instead (section 3.4).
+There are only two kinds of link. An **expense** (negative movement) is linked to the **provider** it was paid to (section 4); an **income** is linked to the **owner and unit** it came from (section 3.4). Nothing else classifies a movement. **An expense with no provider is an unexpected expense** (*imprevista*): there is no recurring/extraordinary distinction and no tags.
 
-A **tag** is a saved bank-statement name that tells the app how to classify future (and pending) movements.
-
-| ID | Rule |
-|---|---|
-| **TAG-1** | A tag has a name (1 to 160 characters), a **pattern**, a match type (`exact` or `contains`) and a category: `recurring`, `extraordinary` or **owner payment**. |
-| **TAG-2** | **Owner-payment tags are for income only. Recurring and extraordinary tags are for expenses only.** A tag never matches a movement of the wrong sign. |
-| **TAG-3** | An owner-payment tag **must name an owner and a unit**, and that person must be (or have been) the owner of that unit. Recurring and extraordinary tags never carry an owner or unit. |
-| **TAG-4** | **Normalisation:** before saving or comparing, text is uppercased, accents are removed, and every run of non-letters/digits becomes one space. `"TRF.P/ Mária  Silva"` becomes `"TRF P MARIA SILVA"`. So matching ignores case, accents and punctuation. |
-| **TAG-5** | A pattern must have **at least 3 characters** after normalisation. |
-| **TAG-6** | **Exact** matches when the whole normalised description equals the pattern. **Contains** matches when the pattern appears as whole words inside the description (`MARINA` does not match `MARINAS`). Changing reference numbers inside the description is fine for *contains*. |
-| **TAG-7** | **Picking the winner** when several tags match: exact beats contains; then the longer pattern wins. The movement is **left unclassified** instead of guessing when (a) the top two tags tie on type and length, or (b) the winning *contains* tag does not cover all other matching tags (they point at different things). |
-| **TAG-8** | Patterns are unique per *(pattern, match type, direction)*. Saving a tag that already exists **updates** it instead of failing. |
-| **TAG-9** | **Saving a tag re-runs classification on pending movements only**: unclassified expenses, and income not yet tied to an owner, in both cases with no tag attached. **What a person classified or identified by hand is never overwritten.** The audit row records how many were reclassified. |
-| **TAG-10** | **Deleting a tag** keeps every classification it made. Only the link from the movement to the tag is cleared. |
-| **TAG-11** | In storage, the owner-payment category is named `resident_payment` for historical reasons. In domain code it is `OwnerPayment`. Never rename the stored value. |
-
-**Classifying by hand:**
+A **statement name** is a name in the bank statement that stands for one provider or for one owner's account, so that future (and pending) movements are linked automatically.
 
 | ID | Rule |
 |---|---|
-| **FIN-12** | Only **expenses** can be classified. The choices are unclassified, recurring, extraordinary. |
-| **FIN-13** | With **"remember"** on, choosing recurring or extraordinary also saves the movement's exact bank description as an *exact* tag, so future imports classify it automatically. |
+| **NAM-1** | A statement name has a **pattern**, a match type (`exact` or `contains`) and **exactly one target**: a provider, or an owner **and** unit. |
+| **NAM-2** | **A provider's name matches expenses only; an owner's name matches income only.** A name never matches a movement of the wrong sign. |
+| **NAM-3** | An owner's name must name an owner and a unit, and that person must be (or have been) the owner of that unit. A provider's name must name an existing provider. |
+| **NAM-4** | **Normalisation:** before saving or comparing, text is uppercased, accents are removed, and every run of non-letters/digits becomes one space. `"TRF.P/ Mária  Silva"` becomes `"TRF P MARIA SILVA"`. So matching ignores case, accents and punctuation. |
+| **NAM-5** | A pattern must have **at least 3 characters** after normalisation. |
+| **NAM-6** | **Exact** matches when the whole normalised description equals the pattern. **Contains** matches when the pattern appears as whole words inside the description (`MARINA` does not match `MARINAS`). Changing reference numbers inside the description is fine for *contains*. |
+| **NAM-7** | **Picking the winner** when several names match: exact beats contains; then the longer pattern wins. The movement is **left unlinked** instead of guessing when (a) the top two names tie on type and length, or (b) the winning *contains* name does not cover all other matching names (they point at different things). |
+| **NAM-8** | A pattern with a match type belongs to **one provider** and to **one account**. Saving a name that already exists **moves** it to the new target instead of failing; the provider screen refuses to take a name from another provider. |
+| **NAM-9** | **Saving a name re-runs linking on pending movements only**: expenses with no provider, and income not yet tied to an owner. **What a person linked or identified by hand is never overwritten.** The audit row records how many were linked. |
+| **NAM-10** | **Deleting a name** keeps every link it made. Names are managed on the provider screen and in the *Nomes* list of Finanças, where they can be removed; owner names are created by "remember the payer". |
+| **NAM-11** | In storage, names live in `link_names`. The legacy tag table, and the tag and category columns of movements, were removed in schema 10: provider and owner-payment tags were converted into names, and expense tags that named no provider were dropped (their movements stay as they were, unlinked). |
+
+**Linking by hand:**
+
+| ID | Rule |
+|---|---|
+| **FIN-12** | Only **expenses** can be linked to a provider. The choices are one of the providers, or none (an unexpected expense). The provider must exist. |
+| **FIN-13** | With **"remember"** on, linking to a provider also saves the movement's exact bank description as an *exact* name of that provider, so future imports link it automatically. |
 
 ### 3.3 Charges (quotas)
 
@@ -180,56 +180,51 @@ A **tag** is a saved bank-statement name that tells the app how to classify futu
 | **FIN-16** | Charges are **never edited or deleted** in the app (the only exception is correcting an opening balance, FIN-20). A charge stays with the owner it was issued to, even after the unit is sold. |
 | **FIN-17** | Charges can be created one by one, or in bulk by issuing the yearly budget (section 5). |
 | **FIN-18** | **Opening balance (saldo transitado).** What an owner owed, or was owed, when the app took over the condominium (year 0 is **2026**, so the balance is that of 2025 and earlier) is recorded per account as **one charge** flagged `opening`, described "Saldo transitado de anos anteriores" and due **2025-12-31**. Same account rules as FIN-14. In the UI the administrator types a positive amount and picks **Dívida** (owes) or **Crédito** (an owner who paid ahead); the amount is never zero, at most **20,000,000.00 €**. Stored as a positive amount, flagged `opening` and, for a credit, `credit`. |
-| **FIN-19** | **A debt is an ordinary quota**: payments settle it, it is overdue from the start, and automatic allocation (PAY-7) reaches it first because it is the oldest. **A credit can never be paid** (PAY-3) and is not a quota (it is left out of BAL-3 counts and totals charged). It **offsets that account's debt only**: account outstanding and overdue are net of it, overdue never below zero, and an account in credit shows a negative outstanding. |
-| **FIN-20** | **There is at most one opening balance per account.** Setting it again **corrects it** (the one exception to FIN-16) and may turn a debt into a credit or back, except that a debt with payments on it can never go below what was paid nor become a credit. Both actions are audited (`finance.opening_balance_set`, `finance.opening_balance_changed`). It is entered by hand from *Finanças > Saldo transitado*. It does **not create a year** in the year list (REP-7), and stays in every year's list until settled. |
+| **FIN-19** | **A debt is an ordinary quota**: income covers it, it is overdue from the start, and it is covered first because it is the oldest. **A credit is not a quota** (it is left out of BAL-3 counts and totals charged); it simply adds to what covers that account's quotas, so it **offsets that account's debt only**: account outstanding and overdue are net of it, overdue never below zero, and an account in credit shows a negative outstanding. |
+| **FIN-20** | **There is at most one opening balance per account.** Setting it again **corrects it** (the one exception to FIN-16) and may turn a debt into a credit or back. Both actions are audited (`finance.opening_balance_set`, `finance.opening_balance_changed`). It is entered by hand from *Finanças > Saldo transitado*. It does **not create a year** in the year list (REP-7), and stays in every year's list until settled. |
 
-### 3.4 Identifying income and matching payments
+### 3.4 Identifying income
 
-Income only reduces debt after two things happen: it is **identified** with an owner and unit, and it is **allocated** to specific charges.
+An income is linked to the **owner and unit** it came from. Nothing is allocated to a particular quota: what an account has paid is the sum of the income linked to it, and it covers the account's quotas **oldest due date first** (section 3.5).
 
 | ID | Rule |
 |---|---|
-| **PAY-1** | **Identify** an income movement by setting its owner and unit, or clear it. Only income can be identified, and the person must be a current or past owner of that unit. With "remember" on, the bank description is saved as an exact owner-payment tag. |
-| **PAY-2** | An income movement can be **allocated** to charges by hand. An allocation is an amount of one movement assigned to one charge. Manual allocation does not require the movement to be identified first, but **automatic** allocation does (PAY-7). |
-| **PAY-3** | **A movement can never pay out more than it received**, and **a charge can never be overpaid.** Both are checked against what is already allocated. The amount must be greater than zero, and only income can pay. |
-| **PAY-4** | Allocating again to the same movement and charge **adds to** the existing allocation. |
-| **PAY-5** | **Partial payments are allowed.** One movement can pay several charges. One charge can be paid by several movements. |
-| **PAY-6** | **"Remember the payer"** while allocating saves the bank name as an owner-payment tag so future imports identify the payer. It does **not** settle future charges by itself. It is refused for a movement that already pays charges of a different account ("Pagamento partilhado"). |
-| **PAY-7** | **Automatic allocation** assigns identified income to **that owner's charges for that unit only**, **oldest due date first**, until the money or the debts run out. Movements are handled oldest first. Leftover money stays unassigned. Income that is not yet identified is skipped. Nobody's money is ever put on someone else's charge. |
-| **PAY-8** | Automatic allocation can run on **one movement** or on **all identified movements**. For one movement, if nothing can be done the app explains why: not income, not identified, or nothing owed. |
-| **PAY-9** | **Allocations are reversible.** Removing one deletes it, and the audit row keeps what was removed. |
-| **PAY-10** | Only **allocated** payments reduce a charge. Unallocated income is not treated as a payment, however large. |
+| **PAY-1** | **Identify** an income movement by setting its owner and unit, or clear it. Only income can be identified, and the person must be a current or past owner of that unit. With "remember" on, the bank description is saved as an exact name of that owner and unit (NAM-1). |
+| **PAY-2** | An income belongs to **one account**. Identifying it again moves what it covers to the new account. |
+| **PAY-3** | **Only identified income counts.** Income with no owner is not treated as a payment, however large; the *Movimentos* list can be filtered to show it. |
+| **PAY-4** | **Income can arrive before the quotas.** It simply covers them when they exist: a credit is used by quotas issued later, and an account that has paid more than was charged shows a negative outstanding (a credit). Another account's quotas are never covered with it. |
+| **PAY-5** | **"Remember the payer"** saves the bank name as an owner's name so future imports identify the payer (NAM-9); the income is then linked on its own, and so counts towards the quotas. |
 
 ### 3.5 Balances and debt
 
 | ID | Rule |
 |---|---|
-| **BAL-1** | For each charge: `paid` = sum of its allocations. `outstanding` = `amount − paid`. |
-| **BAL-2** | A charge is **overdue** when its due date is **strictly before today**. A charge due today is not overdue yet. Its overdue amount equals its outstanding amount, otherwise 0. |
-| **BAL-3** | Debt is summed **per account** (owner + unit). The account shows: number of quotas, quotas paid **in full**, total charged (any year), paid, outstanding and overdue. A **partly paid quota does not count as paid**. |
+| **BAL-1** | An account's **credit** is the sum of the income linked to it, plus any opening credit. It covers the account's quotas **oldest due date first** (ties by creation order). For each charge: `paid` = what covered it, `outstanding` = `amount − paid`. Nothing is stored per quota: it is recomputed from the income and the charges. |
+| **BAL-2** | A charge is **overdue** when its due date is **strictly before today**. A charge due today is not overdue yet. Its overdue amount equals its outstanding amount, otherwise 0. Because the oldest quotas are covered first, income pays off overdue debt before anything else. |
+| **BAL-3** | Debt is summed **per account** (owner + unit). The account shows: number of quotas, quotas paid **in full**, total charged (any year), paid, outstanding (negative when credit exceeds what was charged) and overdue. A **partly paid quota does not count as paid**. |
 | **BAL-4** | **Progress** = paid ÷ charged, between 0 and 100%. It is *not applicable* if nothing was ever charged. |
 
 ### 3.6 Reports
 
 | ID | Rule |
 |---|---|
-| **REP-1** | The **financial summary** (also copyable to the clipboard for Word) uses movements up to *as-of* date and **all** registered charges, including future ones. It has four tables: *Resumo financeiro*, *Despesas por classificação*, *Despesas por nome*, *Saldos por proprietário*. |
-| **REP-2** | The **summary figures** are: last statement balance; income; expenses; net result; payments matched to quotas; income not matched to quotas (`income − payments`); quotas registered; quotas outstanding; overdue debt; outstanding but not yet due. |
+| **REP-1** | The **financial summary** (also copyable to the clipboard for Word) uses movements up to *as-of* date and **all** registered charges, including future ones. It has four tables: *Resumo financeiro*, *Despesas por fornecedor*, *Despesas por nome*, *Saldos por proprietário*. |
+| **REP-2** | The **summary figures** are: last statement balance; income; expenses; net result; income from owners (identified income); income with no owner (`income − income from owners`); quotas registered; quotas outstanding; overdue debt; outstanding but not yet due. |
 | **REP-3** | The **bank balance** is the balance on the latest movement (latest date; ties broken by the latest import). It can come from before the report period. |
-| **REP-4** | **Expenses by name** group by the tag's name, or the bank description when untagged, and sort in Portuguese order. |
-| **REP-5** | The **annual report** covers one calendar year: movements dated in that year (and not after today), and **charges due in that year**. Payments count whatever year the bank movement is from, so a quota paid in advance last December is not shown as owed. The report is saved as a standalone HTML page. |
-| **REP-6** | Text from the bank, names and tags is **HTML-escaped** in every report. |
+| **REP-4** | **Expenses by provider** total each provider's expenses in Portuguese order, with unexpected expenses (no provider) last under "Imprevista". **Expenses by name** group by the bank description and show their provider; they sort in Portuguese order. |
+| **REP-5** | The **annual report** covers one calendar year: movements dated in that year (and not after today), and **charges due in that year**. Income counts whatever year the bank movement is from, covering the oldest quotas first, so a quota paid in advance last December is not shown as owed. The report is saved as a standalone HTML page. |
+| **REP-6** | Text from the bank and names is **HTML-escaped** in every report. |
 | **REP-7** | The finance dashboard shows a chosen **year** (default: the current Lisbon year). The year list covers every year with any movement, charge or announcement. |
 
 > The finance features are a management aid. They are **not** a certified accounting or statutory-notice system.
 
-**Where it lives:** `condo-core/src/statement.rs`, `tags.rs`, `balances.rs`, `report.rs`; `condo-db/src/finance.rs`; `condo-db/migrations/0001_initial.sql`.
+**Where it lives:** `condo-core/src/statement.rs`, `names.rs`, `balances.rs`, `report.rs`; `condo-db/src/finance.rs`; `condo-db/migrations/0001_initial.sql`.
 
 ---
 
 ## 4. Providers
 
-A provider is a company that serves the condominium. Its bank-statement names are kept as tags, so provider payments are classified exactly like any other expense.
+A provider is a company that serves the condominium. Its bank-statement names are kept as statement names, and the expenses they match are **linked to the provider** (section 3.2), so spending is reported per provider.
 
 | ID | Rule |
 |---|---|
@@ -238,8 +233,8 @@ A provider is a company that serves the condominium. Its bank-statement names ar
 | **PRV-3** | Required: kind and name (1 to 160 characters). Optional: contact name (up to 160), email (up to 254), phone (up to 40), IBAN, note (up to 2000). Blank optional fields are stored as empty. |
 | **PRV-4** | **Email** must have something before and after one `@`, a dot in the domain, and no spaces. **Phone** may have a leading `+`, digits and `. - ( )` or spaces, with **6 to 15 digits**. |
 | **PRV-5** | **IBAN** is stored without spaces, in capitals, and must pass the length check for known countries (PT 25, ES 24, FR 27, DE 22, GB 22, IT 27, NL 18, BE 16, LU 20, IE 22, CH 21), 15 to 34 characters overall, and the **mod-97 checksum**. It is shown in groups of four. |
-| **PRV-6** | A provider's **bank names** (tags) are *recurring* or *extraordinary* expense tags that follow all tag rules (section 3.2). The tag carries the provider's name, so **renaming the provider renames its tags**. |
-| **PRV-7** | **Deleting a provider keeps its tags** as ordinary tags, and keeps the budget lines that used it. Past and future movements keep their classification. |
+| **PRV-6** | A provider's **bank names** are statement names (section 3.2) that link the expenses they match to the provider. A name belongs to one provider. |
+| **PRV-7** | **Deleting a provider removes its statement names** and **keeps the budget lines that used it**. Its movements are **unlinked**: they become unexpected expenses ("Imprevista") in reports. |
 | **PRV-8** | The audit trail records the provider's kind and name only. **IBAN and contact details are left out on purpose.** |
 
 **Where it lives:** `condo-core/src/providers.rs`, `condo-db/src/providers.rs`, `condo-db/migrations/0004_providers.sql`.
@@ -263,7 +258,7 @@ A budget is the plan for one year: what the providers should cost, plus an amoun
 | **BUD-9** | The yearly share is split into instalments that **add up exactly** to it. The first instalments carry the odd cents. Instalments fall due **monthly**, starting on the first due date. With several instalments each is named `"<description> (n/total)"`. |
 | **BUD-10** | **A budget can be issued only once.** The year is stamped with the issue time, and a second attempt is refused ("As quotas deste orçamento já foram emitidas."), so nobody is billed twice. |
 | **BUD-11** | Issuing is **all-or-nothing**. Either every owner gets all their charges, or none is created. It is refused if there are no owners to bill, or if the budget is empty (share of 0). |
-| **BUD-12** | The charges created are ordinary charges (section 3.3) and then follow every charge and payment rule. Editing the budget after issuing does **not** change them. |
+| **BUD-12** | The charges created are ordinary charges (section 3.3) and then follow every charge rule. Editing the budget after issuing does **not** change them. |
 
 **Where it lives:** `condo-core/src/budget.rs`, `condo-db/src/budget.rs`, `condo-db/migrations/0005_budget.sql`.
 
@@ -338,10 +333,10 @@ the year selector never hides them.
 | **SAFE-1** | **Backup** writes a consistent snapshot of the database (even while the app runs), through a temporary file renamed into place, so a half-written backup never replaces a good one. |
 | **SAFE-2** | **Restore** first checks that the backup is a healthy database this version can use. It then saves the current database as `before-restore-<time>.db`, so **a restore can itself be undone**. If anything fails before the final step, the current database is untouched. |
 | **SAFE-3** | **Schema upgrades are safe.** Before upgrading the database, the app takes a verified snapshot in the `backups` folder, and keeps the **5 newest**. A database from a **newer** app version is refused. |
-| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, providers, notes, tags) and **one file per year** (`condo-<year>.json`: movements, charges, payments, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
-| **SAFE-5** | A row belongs to a year by: movement by date; charge by due date; payment by its movement's year; announcements, email jobs and audit events by creation time. |
+| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, providers, notes, statement names) and **one file per year** (`condo-<year>.json`: movements, charges, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
+| **SAFE-5** | A row belongs to a year by: movement by date; charge by due date; announcements, email jobs and audit events by creation time. |
 | **SAFE-6** | **JSON import replaces everything.** The files are first loaded into a scratch database with the real constraints. A safety copy `before-import-<time>.db` is then saved, and the data is swapped in **one transaction**. On any error, nothing changes. |
-| **SAFE-7** | An import must have **exactly one base file and no repeated year**. It is refused if a payment would point at a charge from a year not selected, so those years must be imported together. Older format files are upgraded on read. |
+| **SAFE-7** | An import must have **exactly one base file and no repeated year**. Older format files are upgraded on read: allocated payments become links from the income to the account they paid most. |
 | **SAFE-8** | **Exports contain password hashes and the SMTP password.** They are written readable by their owner only (on Unix), but are only as safe as the folder they are kept in. |
 | **SAFE-9** | The **audit log** is append-only JSON Lines, rotated by size (default 1 MiB). |
 | **SAFE-10** | **Updates are verified.** The app checks for a new version at most once every 24 hours, if enabled. It trusts only a manifest whose **Ed25519 signature** verifies against the key compiled into the app, and a downloaded file is accepted only if its **SHA-256 and size** match. Downloads use HTTPS only. A version below the manifest's `minimum_version` gets a banner that cannot be dismissed. The check sends nothing about the person or the condominium. |
@@ -363,12 +358,12 @@ For a quick answer, here are the questions people ask most.
 | What happens to debt when a unit is sold? | The old owner keeps it. The new owner starts clean. | RES-15 |
 | Can I delete a person, unit or charge? | No. Ending a relationship keeps the history. | GEN-5, FIN-16 |
 | Is a charge due today overdue? | No. Only when the due date is before today. | BAL-2 |
-| Does unmatched income count as paid? | No. Only allocations reduce a charge. | PAY-10 |
-| Can a payment exceed what is owed? | No, neither the charge nor the movement. | PAY-3 |
+| Does income with no owner count as paid? | No. Only income linked to an owner counts. | PAY-3 |
+| Can a payment exceed what is owed? | Yes: the rest is the owner's credit, used by quotas issued later. | PAY-4 |
 | Is a half-paid quota "paid"? | No. It counts only when settled in full. | BAL-3 |
 | What if I import the same statement twice? | Duplicates are skipped. | FIN-8 |
-| What if two tags match one movement? | The most specific wins. If it is ambiguous the movement stays unclassified. | TAG-7 |
-| Will a new tag overwrite my manual choices? | No, it only touches untouched movements. | TAG-9 |
+| What if two names match one movement? | The most specific wins. If it is ambiguous the movement stays unlinked. | NAM-7 |
+| Will a new name overwrite my manual choices? | No, it only touches unlinked movements. | NAM-9 |
 | Can I issue the same budget twice? | No. | BUD-10 |
 | How are odd cents handled? | Shares round up. Instalments carry the odd cents in the first ones. | BUD-4, BUD-9 |
 | How many times is a failed email retried? | 4 more times after the first (5 attempts in all), over about 16 hours. | MAIL-6 |
@@ -382,7 +377,7 @@ For a quick answer, here are the questions people ask most.
 2. **Never use floats for money** (GEN-1). Do not round with floating point. The budget code uses integer ceiling division.
 3. **Do not bypass the services.** Writing SQL from the UI layer skips validation and audit.
 4. **Do not add deletes.** History is a feature (GEN-5). If a requirement seems to need a delete, model it as an end date or a status.
-5. **Do not rename stored values** such as the tag category `resident_payment` (TAG-11) or table and column names. Add a migration in `condo-db/migrations/` and a fixture for the upgrade tests instead.
+5. **Do not rename stored values** such as the legacy value `resident_payment` kept in old files (NAM-11) or table and column names. Add a migration in `condo-db/migrations/` and a fixture for the upgrade tests instead.
 6. **Schema changes need three things:** a new numbered migration, an upgrade test with a seed fixture, and (if the shape of exported data changes) a bump of the export `FORMAT_VERSION` with an upgrade path for old files.
 7. **User-visible text is Portuguese (pt-PT).** Error messages that name a rule are shown to the administrator, so keep their wording clear and actionable.
 8. **Tests encode these rules.** Before changing behaviour, find the test that covers the rule (search for the rule's keyword in `crates/*/tests/` and the `#[cfg(test)]` modules) and update it deliberately. Run `cargo test --workspace --locked`.
