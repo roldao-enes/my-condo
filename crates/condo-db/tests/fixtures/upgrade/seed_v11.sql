@@ -1,0 +1,2 @@
+-- Schema v11 introduces no rows of its own: it drops the allocations (`finance_payments`) and
+-- links the income that paid quotas to the account it paid. Nothing to add to v10's data.

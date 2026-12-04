@@ -1,14 +1,16 @@
 //! Cross-checks the Rust import + report pipeline against the web app's own output.
 //!
-//! `fixtures/golden_report.txt` was produced by running the original TypeScript
+//! `fixtures/golden_report.txt` was first produced by running the original TypeScript
 //! (`parseStatement`, the import service's newest-first detection, `financialReport` and
 //! `reportClipboard`) on `tests/fixtures/bank_statement.tsv` plus a fixed set of charges and
 //! payments. The Rust code must reproduce it byte for byte, including pt-PT money formatting,
-//! Portuguese name ordering and HTML escaping.
+//! Portuguese name ordering and HTML escaping. Expenses are reported by provider rather than
+//! by recurring/extraordinary category, so the expense tables were regenerated from the Rust
+//! report after checking that nothing else in the file changed.
 
 use chrono::NaiveDate;
-use condo_core::balances::{Charge, Payment};
-use condo_core::report::{financial_report, report_clipboard, BankTransaction, ExpenseCategory};
+use condo_core::balances::Charge;
+use condo_core::report::{financial_report, report_clipboard, BankTransaction};
 use condo_db::{finance, open_in_memory, users};
 
 fn d(s: &str) -> NaiveDate {
@@ -27,7 +29,7 @@ fn the_report_for_the_sample_statement_matches_the_web_app_byte_for_byte() {
     let summary = finance::import_statement(&mut conn, actor, &statement).unwrap();
     assert_eq!((summary.imported, summary.skipped), (23, 0));
 
-    // Same inputs as the generating script: categories and tag names by row position.
+    // Same inputs as the generating script: provider names by row position.
     let mut transactions: Vec<BankTransaction> = finance::list(&conn)
         .unwrap()
         .transactions
@@ -35,16 +37,15 @@ fn the_report_for_the_sample_statement_matches_the_web_app_byte_for_byte() {
         .map(|t| {
             let mut tx = t.to_bank_transaction();
             let index = tx.id - 1;
-            tx.category = if tx.amount < 0 {
+            tx.provider_name = if tx.amount < 0 {
                 match index % 3 {
-                    0 => ExpenseCategory::Recurring,
-                    1 => ExpenseCategory::Extraordinary,
-                    _ => ExpenseCategory::Unclassified,
+                    0 => Some("Recorrente".to_owned()),
+                    1 => Some("Extraordinária".to_owned()),
+                    _ => None,
                 }
             } else {
-                ExpenseCategory::Unclassified
+                None
             };
-            tx.tag_name = (index % 4 == 0 && tx.amount < 0).then(|| "Zé Eletricista".to_owned());
             tx
         })
         .collect();
@@ -74,30 +75,18 @@ fn the_report_for_the_sample_statement_matches_the_web_app_byte_for_byte() {
         .collect();
     let (first_income, last_income) =
         (*income.iter().min().unwrap(), *income.iter().max().unwrap());
-    let payments = [
-        Payment {
-            id: 1,
-            transaction_id: first_income,
-            charge_id: 1,
-            amount: 4_000,
-        },
-        Payment {
-            id: 2,
-            transaction_id: first_income,
-            charge_id: 3,
-            amount: 5_000,
-        },
-        Payment {
-            id: 3,
-            transaction_id: last_income,
-            charge_id: 2,
-            amount: 7_500,
-        },
-    ];
+    // Two incomes are identified with their payers: the first with 1A, the last with 2B.
+    for transaction in &mut transactions {
+        if transaction.id == first_income {
+            transaction.account = Some((1, 1));
+        } else if transaction.id == last_income {
+            transaction.account = Some((2, 2));
+        }
+    }
 
     let mut produced = Vec::new();
     for as_of in ["2025-02-01", "2025-12-31"] {
-        let report = financial_report(&transactions, &charges, &payments, d(as_of));
+        let report = financial_report(&transactions, &charges, d(as_of));
         let clipboard = report_clipboard(&report);
         produced.push(format!("=== TEXT {as_of} ==="));
         produced.push(clipboard.text);

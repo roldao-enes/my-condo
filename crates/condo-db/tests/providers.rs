@@ -1,10 +1,9 @@
 //! Providers of services, their contact details and their names in the bank statement.
 
+use condo_core::names::{LinkTarget, MatchType};
 use condo_core::providers::ProviderKind;
-use condo_core::report::ExpenseCategory;
-use condo_core::tags::{MatchType, TagCategory};
 use condo_db::finance;
-use condo_db::providers::{self, ProviderInput, ProviderTagInput};
+use condo_db::providers::{self, ProviderInput, ProviderNameInput};
 use condo_db::{open_in_memory, users, ServiceError};
 use rusqlite::Connection;
 
@@ -28,11 +27,10 @@ fn input(kind: ProviderKind, name: &str) -> ProviderInput {
     }
 }
 
-fn tag(pattern: &str) -> ProviderTagInput {
-    ProviderTagInput {
+fn name(pattern: &str) -> ProviderNameInput {
+    ProviderNameInput {
         pattern: pattern.into(),
         match_type: MatchType::Contains,
-        category: TagCategory::Recurring,
     }
 }
 
@@ -129,10 +127,10 @@ fn there_is_one_provider_per_kind_except_other() {
 }
 
 #[test]
-fn provider_tags_classify_imported_movements_like_any_tag() {
+fn provider_names_link_imported_movements_to_the_provider() {
     let (mut conn, user) = world();
     let id = providers::create(&mut conn, user, &input(ProviderKind::Electricity, "Ária")).unwrap();
-    providers::save_tag(&mut conn, user, id, &tag("aria energia"), None).unwrap();
+    providers::save_name(&mut conn, user, id, &name("aria energia"), None).unwrap();
 
     finance::import_statement(
         &mut conn,
@@ -142,21 +140,21 @@ fn provider_tags_classify_imported_movements_like_any_tag() {
     .unwrap();
     let data = finance::list(&conn).unwrap();
     let movement = &data.transactions[0];
-    assert_eq!(movement.category, ExpenseCategory::Recurring);
-    assert_eq!(movement.tag_name.as_deref(), Some("Ária"));
-    assert_eq!(data.tags[0].provider_id, Some(id));
-    assert_eq!(data.tags[0].provider_name.as_deref(), Some("Ária"));
+    assert_eq!(movement.provider_id, Some(id));
+    assert_eq!(movement.provider_name.as_deref(), Some("Ária"));
+    assert_eq!(data.names[0].name.target, LinkTarget::Provider(id));
+    assert_eq!(data.names[0].provider_name.as_deref(), Some("Ária"));
 
     let listed = &providers::list(&conn).unwrap()[0];
-    assert_eq!(listed.tags.len(), 1);
-    assert_eq!(listed.tags[0].pattern, "ARIA ENERGIA");
+    assert_eq!(listed.names.len(), 1);
+    assert_eq!(listed.names[0].pattern, "ARIA ENERGIA");
 }
 
 #[test]
-fn renaming_a_provider_renames_its_tags_and_editing_a_tag_keeps_it_linked() {
+fn renaming_a_provider_keeps_its_names_and_editing_a_name_keeps_it_linked() {
     let (mut conn, user) = world();
     let id = providers::create(&mut conn, user, &input(ProviderKind::Electricity, "Ária")).unwrap();
-    let tag_id = providers::save_tag(&mut conn, user, id, &tag("aria energia"), None).unwrap();
+    let name_id = providers::save_name(&mut conn, user, id, &name("aria energia"), None).unwrap();
 
     providers::update(
         &mut conn,
@@ -165,58 +163,54 @@ fn renaming_a_provider_renames_its_tags_and_editing_a_tag_keeps_it_linked() {
         &input(ProviderKind::Electricity, "Ária Energia SA"),
     )
     .unwrap();
-    let edited = ProviderTagInput {
-        category: TagCategory::Extraordinary,
-        ..tag("aria energia lda")
-    };
-    providers::save_tag(&mut conn, user, id, &edited, Some(tag_id)).unwrap();
+    providers::save_name(
+        &mut conn,
+        user,
+        id,
+        &name("aria energia lda"),
+        Some(name_id),
+    )
+    .unwrap();
 
     let data = finance::list(&conn).unwrap();
-    assert_eq!(data.tags.len(), 1);
-    assert_eq!(data.tags[0].tag.name, "Ária Energia SA");
-    assert_eq!(data.tags[0].tag.pattern, "ARIA ENERGIA LDA");
-    assert_eq!(data.tags[0].tag.category, TagCategory::Extraordinary);
-    assert_eq!(data.tags[0].provider_id, Some(id));
+    assert_eq!(data.names.len(), 1);
+    assert_eq!(data.names[0].name.pattern, "ARIA ENERGIA LDA");
+    assert_eq!(data.names[0].name.target, LinkTarget::Provider(id));
+    assert_eq!(
+        data.names[0].provider_name.as_deref(),
+        Some("Ária Energia SA")
+    );
 }
 
 #[test]
-fn a_name_in_the_statement_belongs_to_one_provider_and_must_be_an_expense() {
+fn a_name_in_the_statement_belongs_to_one_provider() {
     let (mut conn, user) = world();
     let power =
         providers::create(&mut conn, user, &input(ProviderKind::Electricity, "Ária")).unwrap();
     let water = providers::create(&mut conn, user, &input(ProviderKind::Water, "Águas")).unwrap();
-    providers::save_tag(&mut conn, user, power, &tag("energia"), None).unwrap();
+    providers::save_name(&mut conn, user, power, &name("energia"), None).unwrap();
 
-    let stolen = providers::save_tag(&mut conn, user, water, &tag("Energia"), None);
+    let stolen = providers::save_name(&mut conn, user, water, &name("Energia"), None);
     assert!(matches!(stolen, Err(ServiceError::Rejected(_))));
 
-    let income = ProviderTagInput {
-        category: TagCategory::OwnerPayment,
-        ..tag("quotas")
-    };
+    // A name of one provider cannot be edited through another.
+    let name_id = finance::list(&conn).unwrap().names[0].name.id;
     assert!(matches!(
-        providers::save_tag(&mut conn, user, water, &income, None),
-        Err(ServiceError::InvalidInput(_))
-    ));
-
-    // A tag of one provider cannot be edited through another.
-    let tag_id = finance::list(&conn).unwrap().tags[0].tag.id;
-    assert!(matches!(
-        providers::save_tag(&mut conn, user, water, &tag("outra"), Some(tag_id)),
+        providers::save_name(&mut conn, user, water, &name("outra"), Some(name_id)),
         Err(ServiceError::NotFound(_))
     ));
     assert!(matches!(
-        providers::save_tag(&mut conn, user, 999, &tag("outra"), None),
+        providers::save_name(&mut conn, user, 999, &name("outra"), None),
         Err(ServiceError::NotFound(_))
     ));
 }
 
 #[test]
-fn deleting_a_provider_keeps_its_tags_and_how_movements_were_classified() {
+fn deleting_a_provider_removes_its_names_and_unlinks_its_movements() {
     let (mut conn, user) = world();
     let id =
         providers::create(&mut conn, user, &input(ProviderKind::Cleaning, "Brilhante")).unwrap();
-    providers::save_tag(&mut conn, user, id, &tag("brilhante"), None).unwrap();
+    providers::save_name(&mut conn, user, id, &name("brilhante"), None).unwrap();
     finance::import_statement(
         &mut conn,
         user,
@@ -227,9 +221,9 @@ fn deleting_a_provider_keeps_its_tags_and_how_movements_were_classified() {
     providers::delete(&mut conn, user, id).unwrap();
     assert!(providers::list(&conn).unwrap().is_empty());
     let data = finance::list(&conn).unwrap();
-    assert_eq!(data.tags.len(), 1);
-    assert_eq!(data.tags[0].provider_id, None);
-    assert_eq!(data.transactions[0].tag_name.as_deref(), Some("Brilhante"));
+    assert!(data.names.is_empty());
+    // The movement no longer points at a provider: it is an unexpected expense.
+    assert_eq!(data.transactions[0].provider_id, None);
     assert!(matches!(
         providers::delete(&mut conn, user, id),
         Err(ServiceError::NotFound(_))
@@ -239,7 +233,7 @@ fn deleting_a_provider_keeps_its_tags_and_how_movements_were_classified() {
 }
 
 #[test]
-fn saving_a_tag_classifies_movements_already_imported_but_not_ones_a_person_decided() {
+fn saving_a_name_links_movements_already_imported_but_not_ones_a_person_decided() {
     let (mut conn, user) = world();
     finance::import_statement(
         &mut conn,
@@ -257,17 +251,11 @@ fn saving_a_tag_classifies_movements_already_imported_but_not_ones_a_person_deci
             |r| r.get(0),
         )
         .unwrap();
-    finance::classify(
-        &mut conn,
-        user,
-        february,
-        ExpenseCategory::Extraordinary,
-        false,
-    )
-    .unwrap();
+    let other = providers::create(&mut conn, user, &input(ProviderKind::Water, "Águas")).unwrap();
+    finance::link_provider(&mut conn, user, february, Some(other), false).unwrap();
 
     let id = providers::create(&mut conn, user, &input(ProviderKind::Electricity, "Ária")).unwrap();
-    providers::save_tag(&mut conn, user, id, &tag("aria energia"), None).unwrap();
+    providers::save_name(&mut conn, user, id, &name("aria energia"), None).unwrap();
 
     let data = finance::list(&conn).unwrap();
     let by = |text: &str| {
@@ -276,38 +264,36 @@ fn saving_a_tag_classifies_movements_already_imported_but_not_ones_a_person_deci
             .find(|t| t.description.contains(text))
             .unwrap()
     };
-    assert_eq!(by("REF 1").category, ExpenseCategory::Recurring);
-    assert_eq!(by("REF 1").tag_name.as_deref(), Some("Ária"));
-    assert!(by("REF 1").tag_is_provider);
-    assert_eq!(by("REF 2").category, ExpenseCategory::Extraordinary);
-    assert_eq!(by("REF 2").tag_name, None);
-    assert_eq!(by("OUTRA").category, ExpenseCategory::Unclassified);
+    assert_eq!(by("REF 1").provider_id, Some(id));
+    assert_eq!(by("REF 2").provider_id, Some(other));
+    assert_eq!(by("OUTRA").provider_id, None);
 }
 
 #[test]
-fn an_ordinary_tag_classifies_earlier_movements_too() {
+fn a_name_saved_later_links_earlier_unlinked_movements_too() {
     let (mut conn, user) = world();
+    let bank = providers::create(&mut conn, user, &input(ProviderKind::Bank, "Banco")).unwrap();
     finance::import_statement(
         &mut conn,
         user,
         "2025-01-03\t2025-01-03\tBANK FEE\t-7,50\t4922,11",
     )
     .unwrap();
-    finance::save_tag(
+    assert_eq!(
+        finance::list(&conn).unwrap().transactions[0].provider_id,
+        None
+    );
+    finance::save_name(
         &mut conn,
         user,
-        &finance::TagInput {
-            name: "Bank".into(),
+        &finance::NameInput {
             pattern: "bank fee".into(),
             match_type: MatchType::Exact,
-            category: TagCategory::Recurring,
-            owner_id: None,
-            unit_id: None,
+            target: LinkTarget::Provider(bank),
         },
         None,
     )
     .unwrap();
     let data = finance::list(&conn).unwrap();
-    assert_eq!(data.transactions[0].category, ExpenseCategory::Recurring);
-    assert_eq!(data.transactions[0].tag_name.as_deref(), Some("Bank"));
+    assert_eq!(data.transactions[0].provider_id, Some(bank));
 }

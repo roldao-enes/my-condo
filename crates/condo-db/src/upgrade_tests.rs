@@ -54,6 +54,14 @@ struct Renames {
     /// (version, table): rows a migration is declared to append to this table. Every old row must
     /// still be there unchanged and in place; only rows after them are allowed.
     appended: &'static [(usize, &'static str)],
+    /// (version, table): a table a migration removed, its data having moved elsewhere (or been
+    /// declared given up). Fixtures older than that no longer have it to compare.
+    dropped_tables: &'static [(usize, &'static str)],
+    /// (version, table, column): a column a migration removed.
+    dropped_columns: &'static [(usize, &'static str, &'static str)],
+    /// (version, table, column): a column whose empty values a migration may have filled in
+    /// (a value that was there is never changed).
+    filled: &'static [(usize, &'static str, &'static str)],
 }
 
 const RENAMES: Renames = Renames {
@@ -73,6 +81,22 @@ const RENAMES: Renames = Renames {
     ],
     // v3 notes in the audit trail every finance row whose account holder is not a recorded owner.
     appended: &[(3, "audit_events")],
+    // v10: tags became link names (the names of providers and owners are carried over; expense
+    // tags that named no provider are given up) and a movement lost its tag and its category.
+    // Every other column of the movements, and all their rows, are still compared.
+    // v11: payments are no longer allocated to quotas (the income that paid quotas is linked to
+    // the account it paid, which may fill in the owner and unit of a movement), and the flag that
+    // said whether allocations were made by themselves went with them.
+    dropped_tables: &[(10, "finance_tags"), (11, "finance_payments")],
+    dropped_columns: &[
+        (10, "finance_transactions", "tag_id"),
+        (10, "finance_transactions", "category"),
+        (11, "finance_transactions", "auto_apply"),
+    ],
+    filled: &[
+        (11, "finance_transactions", "owner_id"),
+        (11, "finance_transactions", "unit_id"),
+    ],
 };
 
 impl Renames {
@@ -91,6 +115,68 @@ impl Renames {
             .find(|(v, t, o, _)| *v > from && *t == table && *o == old)
             .map_or(old, |(_, _, _, new)| new)
             .to_owned()
+    }
+
+    /// What of `columns` (read from a fixture of version `from`) still exists today.
+    fn surviving(&self, from: usize, columns: &Columns) -> Columns {
+        columns
+            .iter()
+            .filter(|(table, _)| {
+                !self
+                    .dropped_tables
+                    .iter()
+                    .any(|(v, t)| *v > from && t == table)
+            })
+            .map(|(table, cols)| {
+                let kept = cols
+                    .iter()
+                    .filter(|c| {
+                        !self
+                            .dropped_columns
+                            .iter()
+                            .any(|(v, t, col)| *v > from && t == table && col == c)
+                    })
+                    .cloned()
+                    .collect();
+                (table.clone(), kept)
+            })
+            .collect()
+    }
+
+    /// Puts back the empty values of `kept_before` that a migration was declared to fill in, so
+    /// that `after` can be compared with what the fixture held.
+    fn without_filled(
+        &self,
+        from: usize,
+        kept: &Columns,
+        kept_before: &Dump,
+        mut after: Dump,
+    ) -> Dump {
+        for (version, table, column) in self.filled {
+            if *version <= from {
+                continue;
+            }
+            let (Some(old), Some(new), Some(columns)) = (
+                kept_before.get(*table),
+                after.get_mut(*table),
+                kept.get(*table),
+            ) else {
+                continue;
+            };
+            // The position of the column in the fixture's own table, whatever it was called then.
+            let Some(index) = columns
+                .iter()
+                .position(|c| self.column_now(from, table, c) == *column)
+            else {
+                continue;
+            };
+            for (old_row, new_row) in old.iter().zip(new.iter_mut()) {
+                if old_row[index] == Value::Null {
+                    new_row[index] = Value::Null;
+                }
+            }
+        }
+        after
     }
 
     /// Drops the rows a migration was declared to append, once `kept` rows of the table are known
@@ -251,6 +337,8 @@ fn every_released_version_upgrades_without_losing_data() {
         let reference = read_only(&copy_of(version, dir.path(), "reference.db"));
         let columns = table_columns(&reference);
         let before = dump(&reference, &columns);
+        let kept = RENAMES.surviving(version, &columns);
+        let kept_before = dump(&reference, &kept);
         for (table, rows) in &before {
             assert!(
                 !rows.is_empty(),
@@ -289,8 +377,13 @@ fn every_released_version_upgrades_without_losing_data() {
         // ...and every old row and column still holding exactly what it held (under the new
         // name, where a migration renamed it; see RENAMES).
         assert_eq!(
-            RENAMES.without_appended(version, dump_as_of(&conn, &columns, version), &before),
-            RENAMES.expected(version, &before, &columns),
+            RENAMES.without_filled(
+                version,
+                &kept,
+                &kept_before,
+                RENAMES.without_appended(version, dump_as_of(&conn, &kept, version), &kept_before)
+            ),
+            RENAMES.expected(version, &kept_before, &kept),
             "data changed upgrading v{version}"
         );
 
@@ -496,21 +589,8 @@ fn v3_moves_finance_rows_from_tenants_to_the_owner_at_the_time() {
     assert_eq!(owner_of("finance_transactions", 1), 1);
     assert_eq!(owner_of("finance_transactions", 2), 1, "settles charge 1");
     assert_eq!(owner_of("finance_transactions", 3), 2, "by date");
-    // The remembered payer name now points at the current owner.
-    assert_eq!(owner_of("finance_tags", 1), 2);
-
-    // A payment and the charge it settles are never on different accounts.
-    let split: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM finance_payments p
-               JOIN finance_charges c ON c.id = p.charge_id
-               JOIN finance_transactions t ON t.id = p.transaction_id
-              WHERE c.owner_id <> t.owner_id OR c.unit_id <> t.unit_id",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(split, 0);
+    // The remembered payer name (a tag then, a link name now) points at the current owner.
+    assert_eq!(owner_of("link_names", 1), 2);
 
     // Roles collapse to owner / resident, ids are kept.
     let roles: Vec<(i64, String)> = conn
@@ -560,4 +640,45 @@ fn v3_moves_finance_rows_from_tenants_to_the_owner_at_the_time() {
         })
         .unwrap();
     assert_eq!(broken, 0);
+}
+
+#[test]
+fn v11_links_income_that_paid_quotas_to_the_account_it_paid_most() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = copy_of(10, dir.path(), "condo.db");
+    {
+        let conn = Connection::open(&database).unwrap();
+        // An income nobody identified, which paid 30 € of a quota of account (1, 1) and 70 € of
+        // one of account (3, 3); a second one that was identified and so stays as it is.
+        conn.execute_batch(&format!(
+            "INSERT INTO finance_transactions
+               (id, fingerprint, date, value_date, description, amount, balance, imported_by) VALUES
+               (900, '{}', '2026-03-01', '2026-03-01', 'SHARED', 10000, 1, 1);
+             INSERT INTO finance_payments (transaction_id, charge_id, amount) VALUES
+               (900, 1, 3000), (900, 2, 7000);",
+            "9".repeat(64)
+        ))
+        .unwrap();
+    }
+    let conn = open_with_backups(&database, &dir.path().join("backups")).unwrap();
+    let account = |id: i64| -> (Option<i64>, Option<i64>) {
+        conn.query_row(
+            "SELECT owner_id, unit_id FROM finance_transactions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(account(900), (Some(3), Some(3)), "the account it paid most");
+    // What was already identified is not touched.
+    assert_eq!(account(1), (Some(1), Some(1)));
+    // The table of allocations is gone.
+    let left: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'finance_payments'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }

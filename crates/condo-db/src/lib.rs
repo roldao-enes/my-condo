@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 pub use error::{ServiceError, ServiceResult};
 /// Re-exported so dependents use the same SQLite binding version.
@@ -38,7 +38,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_opening_balance.sql"),
     include_str!("../migrations/0007_opening_credit.sql"),
     include_str!("../migrations/0008_notes.sql"),
+    include_str!("../migrations/0009_provider_links.sql"),
+    include_str!("../migrations/0010_link_names.sql"),
+    include_str!("../migrations/0011_no_allocations.sql"),
 ];
+
+/// First line of a migration that rebuilds a table other tables reference.
+const REBUILDS_TABLES: &str = "-- migrate: foreign keys off";
 
 /// The schema version this build creates and understands.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -175,11 +181,46 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), DatabaseErr
         });
     }
     for (index, sql) in migrations.iter().enumerate().skip(current) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", (index + 1) as i64)?;
-        tx.commit()?;
+        // A migration that rebuilds a table other tables point at cannot run with foreign keys
+        // on (dropping the old table would trip them), so it says so on its first line. They are
+        // checked, and switched back on, before the upgrade counts as done.
+        let rebuilds = sql.starts_with(REBUILDS_TABLES);
+        if rebuilds {
+            conn.pragma_update(None, "foreign_keys", false)?;
+        }
+        let applied = apply_migration(conn, index, sql, rebuilds);
+        if rebuilds {
+            conn.pragma_update(None, "foreign_keys", true)?;
+        }
+        applied?;
     }
+    Ok(())
+}
+
+fn apply_migration(
+    conn: &mut Connection,
+    index: usize,
+    sql: &str,
+    check_references: bool,
+) -> Result<(), DatabaseError> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(sql)?;
+    tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+    if check_references {
+        let broken: Option<String> = tx
+            .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
+            .optional()?;
+        if let Some(table) = broken {
+            return Err(DatabaseError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+                Some(format!(
+                    "migration {} left broken references in {table}",
+                    index + 1
+                )),
+            )));
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -344,12 +385,23 @@ mod tests {
         assert!(conn
             .execute(&format!("{tx},owner_id,unit_id) VALUES ({fp},'2025-01-01','2025-01-01','Pay',5,1,1,1,1)"), [])
             .is_ok());
-        // tag category/direction/link combination
-        assert!(fails("INSERT INTO finance_tags (name,pattern,match_type,direction,category,created_by) VALUES ('t','P','exact','credit','resident_payment',1)"));
-        assert!(fails("INSERT INTO finance_tags (name,pattern,match_type,direction,category,owner_id,unit_id,created_by) VALUES ('t','P','exact','debit','recurring',1,1,1)"));
+        // a name stands for a provider or for an account, never both nor neither
+        assert!(fails(
+            "INSERT INTO link_names (pattern,match_type,created_by) VALUES ('P','exact',1)"
+        ));
+        assert!(fails("INSERT INTO link_names (pattern,match_type,owner_id,created_by) VALUES ('P','exact',1,1)"));
         assert!(conn
-            .execute("INSERT INTO finance_tags (name,pattern,match_type,direction,category,created_by) VALUES ('t','P','exact','debit','recurring',1)", [])
+            .execute(
+                "INSERT INTO providers (kind,name) VALUES ('water','Águas')",
+                []
+            )
             .is_ok());
+        assert!(fails("INSERT INTO link_names (pattern,match_type,provider_id,owner_id,unit_id,created_by) VALUES ('P','exact',1,1,1,1)"));
+        assert!(conn
+            .execute("INSERT INTO link_names (pattern,match_type,provider_id,created_by) VALUES ('P','exact',1,1)", [])
+            .is_ok());
+        // the same name cannot stand for two providers
+        assert!(fails("INSERT INTO link_names (pattern,match_type,provider_id,created_by) VALUES ('P','exact',1,1)"));
         // invalid audit metadata JSON
         assert!(fails("INSERT INTO audit_events (actor_id,action,entity_type,entity_id,metadata) VALUES (1,'a','b',1,'{oops')"));
     }
