@@ -104,6 +104,40 @@ fn imports_atomically_skips_overlapping_rows_and_preserves_classifications() {
 }
 
 #[test]
+fn statements_can_be_added_incrementally_across_overlapping_month_ranges() {
+    let (mut conn, user) = world();
+    // One movement per month (oldest first), running balance 1000,00 + 100,00 per month.
+    let months: Vec<String> = (1..=6)
+        .map(|m| {
+            format!(
+                "2025-{m:02}-05\t2025-{m:02}-05\tQuota {m}\t100\t{}",
+                1000 + 100 * m
+            )
+        })
+        .collect();
+    let chunk = |range: std::ops::Range<usize>| months[range].join("\n");
+
+    // Jan-Apr, then Mar-Jun: March and April are skipped, May and June added.
+    assert_eq!(
+        import(&mut conn, user, &chunk(0..4)).unwrap(),
+        summary(4, 0)
+    );
+    assert_eq!(
+        import(&mut conn, user, &chunk(2..6)).unwrap(),
+        summary(2, 2)
+    );
+    assert_eq!(count(&conn, "finance_transactions"), 6);
+
+    // The bank may also export newest first; re-importing everything adds nothing.
+    let reversed: Vec<&str> = months.iter().rev().map(String::as_str).collect();
+    assert_eq!(
+        import(&mut conn, user, &reversed.join("\n")).unwrap(),
+        summary(0, 6)
+    );
+    assert_eq!(count(&conn, "finance_transactions"), 6);
+}
+
+#[test]
 fn matches_partial_payments_without_overpaying_a_charge_or_spending_income_twice() {
     let (mut conn, user) = world();
     let (unit, owner) = unit_with_owner(&mut conn, user);
