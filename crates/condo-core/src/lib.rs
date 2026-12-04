@@ -3,6 +3,7 @@
 pub mod balances;
 pub mod budget;
 pub mod locale;
+pub mod names;
 pub mod notes;
 pub mod occupancy;
 pub mod providers;
@@ -10,7 +11,6 @@ pub mod recipients;
 pub mod report;
 pub mod retry;
 pub mod statement;
-pub mod tags;
 pub mod templates;
 pub mod throttle;
 
