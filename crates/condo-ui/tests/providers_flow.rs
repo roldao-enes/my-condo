@@ -78,18 +78,13 @@ fn registering_a_provider_and_its_statement_names_then_seeing_them_in_finances()
     );
     assert!(theirs.iter().all(|t| t.tag.as_str() == "Fornecedor A"));
     h.snapshot("42-finances-provider-tag");
-    h.click("Etiquetas");
+    h.click("Nomes");
     let tags = rows(h.backend().get_fin_tags());
     assert_eq!(tags[0].provider.as_str(), "Fornecedor A");
-    assert_eq!(tags[0].who.as_str(), "Fornecedor");
+    assert_eq!(tags[0].category, "Fornecedor");
     h.snapshot("43-finances-tags");
 
-    // Editing a provider's name from Finanças opens it as the provider's own.
-    h.click("Editar etiqueta: Fornecedor A");
-    assert_eq!(h.dialog(), "provider-tag");
-    h.click("Cancelar");
-
-    // Removing the provider keeps the tag as an ordinary one.
+    // Removing the provider removes its names and unlinks its movements.
     h.click("Fornecedores");
     h.click("Remover fornecedor: Fornecedor A");
     assert_eq!(h.dialog(), "provider-remove");
@@ -97,10 +92,11 @@ fn registering_a_provider_and_its_statement_names_then_seeing_them_in_finances()
     assert_eq!(h.dialog(), "");
     assert_eq!(h.backend().get_providers().row_count(), 0);
     h.click("Finanças");
-    h.click("Etiquetas");
-    let tags = rows(h.backend().get_fin_tags());
-    assert_eq!(tags.len(), 1);
-    assert_eq!(tags[0].provider.as_str(), "");
+    assert!(rows(h.backend().get_fin_tx())
+        .iter()
+        .all(|t| !t.tag_provider));
+    h.click("Nomes");
+    assert_eq!(h.backend().get_fin_tags().row_count(), 0);
 
     // The audit trail records what happened, but not the account number.
     let log = h.audit_log();

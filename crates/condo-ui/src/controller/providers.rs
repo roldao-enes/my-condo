@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use condo_app::audit::quote;
+use condo_core::names::MatchType;
 use condo_core::providers::ProviderKind;
-use condo_core::tags::{MatchType, TagCategory};
-use condo_db::providers::{self, ProviderInput, ProviderTagInput};
+use condo_db::providers::{self, ProviderInput, ProviderNameInput};
 use condo_db::ServiceError;
 use slint::ComponentHandle;
 
@@ -16,7 +16,6 @@ use crate::viewmodel::providers as vm;
 use crate::{AppWindow, Backend, ProviderDraft, ProviderRow, ProviderTagDraft, ProviderTagRow};
 
 const MATCH_TYPES: [MatchType; 2] = [MatchType::Exact, MatchType::Contains];
-const CATEGORIES: [TagCategory; 2] = [TagCategory::Recurring, TagCategory::Extraordinary];
 
 impl Controller {
     pub(super) fn refresh_providers(&mut self, ui: &AppWindow) {
@@ -48,7 +47,6 @@ impl Controller {
                                 id: t.id as i32,
                                 pattern: t.pattern.clone().into(),
                                 matching: t.matching.into(),
-                                category: t.category.into(),
                             })
                             .collect(),
                     ),
@@ -167,7 +165,7 @@ impl Controller {
         let backend = ui.global::<Backend>();
         backend.set_provider_remove_id(id);
         backend.set_provider_remove_name(format!("{} · {}", p.name, p.kind.label()).into());
-        backend.set_provider_remove_tags(p.tags.len() as i32);
+        backend.set_provider_remove_tags(p.names.len() as i32);
         self.open_dialog(ui, "provider-remove");
     }
 
@@ -192,7 +190,7 @@ impl Controller {
         else {
             return;
         };
-        let tag = provider.tags.iter().find(|t| t.id == i64::from(tag_id));
+        let tag = provider.names.iter().find(|t| t.id == i64::from(tag_id));
         if tag_id >= 0 && tag.is_none() {
             return;
         }
@@ -205,9 +203,6 @@ impl Controller {
                 match_index: tag
                     .and_then(|t| MATCH_TYPES.iter().position(|m| *m == t.match_type))
                     .unwrap_or(1) as i32,
-                category_index: tag
-                    .and_then(|t| CATEGORIES.iter().position(|c| *c == t.category))
-                    .unwrap_or(0) as i32,
             });
         self.open_dialog(ui, "provider-tag");
     }
@@ -215,26 +210,21 @@ impl Controller {
     pub fn save_provider_tag(
         &mut self,
         ui: &AppWindow,
-        (provider_id, tag_id, pattern, matching, category): (i32, i32, &str, i32, i32),
+        (provider_id, tag_id, pattern, matching): (i32, i32, &str, i32),
     ) {
         let provider = i64::from(provider_id);
         let existing = (tag_id >= 0).then_some(i64::from(tag_id));
-        let input = ProviderTagInput {
+        let input = ProviderNameInput {
             pattern: pattern.to_owned(),
             match_type: MATCH_TYPES
                 .get(matching.max(0) as usize)
                 .copied()
                 .unwrap_or(MatchType::Contains),
-            category: CATEGORIES
-                .get(category.max(0) as usize)
-                .copied()
-                .unwrap_or(TagCategory::Recurring),
         };
         let note = format!(
-            "{} match on {}, category {}",
+            "{} match on {}",
             input.match_type.as_str(),
-            quote(pattern.trim(), 500),
-            input.category.as_str()
+            quote(pattern.trim(), 500)
         );
         self.mutate(
             ui,
@@ -242,7 +232,7 @@ impl Controller {
             &format!("save a statement name of provider #{provider}"),
             "Nome no extrato guardado.",
             move |conn, actor, _| {
-                providers::save_tag(conn, actor, provider, &input, existing).map_err(|error| {
+                providers::save_name(conn, actor, provider, &input, existing).map_err(|error| {
                     match error {
                         ServiceError::Duplicate(_) => ServiceError::Rejected(
                             "Já existe uma etiqueta com este nome de correspondência.".into(),
@@ -300,7 +290,7 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
         .open_provider_tag(&ui, provider, tag));
     on!(
         on_save_provider_tag,
-        |c, ui, provider, tag, pattern, matching, category| c
-            .save_provider_tag(&ui, (provider, tag, pattern.as_str(), matching, category))
+        |c, ui, provider, tag, pattern, matching| c
+            .save_provider_tag(&ui, (provider, tag, pattern.as_str(), matching))
     );
 }

@@ -29,7 +29,6 @@ component Detail inherits HorizontalLayout {
 component NameRow inherits Rectangle {
     in property <string> pattern;
     in property <string> matching;
-    in property <string> category;
     callback edit();
     callback remove();
     height: 40px;
@@ -50,7 +49,7 @@ component NameRow inherits Rectangle {
         }
 
         SelectableText {
-            text: root.matching + " · " + root.category;
+            text: root.matching;
             font-size: 13px;
             color: Theme.muted;
             vertical-alignment: center;
@@ -215,7 +214,6 @@ export component ProvidersPage inherits VerticalLayout {
                     for name in provider.tags: NameRow {
                         pattern: name.pattern;
                         matching: name.matching;
-                        category: name.category;
                         edit => {
                             Backend.open-provider-tag(provider.id, name.id);
                         }
@@ -337,11 +335,10 @@ export component ProviderTagDialog inherits Modal {
     }
     init => {
         matching.current-index = Backend.provider-tag-draft.match-index;
-        category.current-index = Backend.provider-tag-draft.category-index;
         pattern.focus-field();
     }
     function submit() {
-        Backend.save-provider-tag(Backend.provider-tag-draft.provider-id, Backend.provider-tag-draft.id, pattern.text, matching.current-index, category.current-index);
+        Backend.save-provider-tag(Backend.provider-tag-draft.provider-id, Backend.provider-tag-draft.id, pattern.text, matching.current-index);
     }
 
     Text {
@@ -365,12 +362,6 @@ export component ProviderTagDialog inherits Modal {
         label: "Correspondência";
         placeholder-first: false;
         model: ["Descrição completa", "Contém nome"];
-    }
-
-    category := SelectField {
-        label: "Classificação";
-        placeholder-first: false;
-        model: ["Recorrente", "Extraordinária"];
     }
 
     if Backend.form-error != "": InlineError {
@@ -402,7 +393,7 @@ export component ProviderRemoveDialog inherits Modal {
     }
 
     SelectableText {
-        text: Backend.provider-remove-tags > 0 ? "Os nomes no extrato deste fornecedor ficam como etiquetas normais, por isso os movimentos continuam a ser classificados." : "Os contactos e o IBAN deste fornecedor deixam de estar registados.";
+        text: Backend.provider-remove-tags > 0 ? "Os nomes no extrato deste fornecedor são removidos e as suas despesas passam a imprevistas." : "Os contactos e o IBAN deste fornecedor deixam de estar registados.";
         font-size: 14px;
         color: Theme.muted;
         wrap: word-wrap;

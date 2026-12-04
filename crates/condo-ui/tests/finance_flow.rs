@@ -114,27 +114,58 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(tile(&h, 1), money(income));
     h.backend().invoke_fin_set_month(0);
     assert_eq!(h.backend().get_fin_tx().row_count(), 23);
-    h.backend().invoke_fin_set_category(4); // "Entradas por associar"
+    h.backend().invoke_fin_set_category(3); // "Entradas por associar"
     assert_eq!(h.backend().get_fin_tx().row_count(), 2);
     h.backend().invoke_fin_set_category(0);
 
-    // --- Classify an expense and remember its name.
+    // --- Link an expense to its provider and remember its name.
+    h.click("Fornecedores");
+    h.click("Novo fornecedor");
+    h.type_into("Nome", "Fornecedor Luz");
+    h.click("Guardar fornecedor");
+    assert_eq!(h.dialog(), "", "{}", h.error());
+    h.click("Finanças");
     let power = tx_id(&h, "SP-ELETRICIDADE", "-");
     h.click("Classificar: SP-ELETRICIDADE");
     assert_eq!(h.dialog(), "classify");
     h.snapshot("33-classify-dialog");
     h.backend().invoke_classify(power, 1, true);
     assert_eq!(h.dialog(), "");
-    assert_eq!(h.notice(), "Classificação atualizada.");
+    assert_eq!(h.notice(), "Fornecedor atualizado.");
     let row = rows(h.backend().get_fin_tx())
         .into_iter()
         .find(|t| t.id == power)
         .unwrap();
-    assert_eq!(row.who.as_str(), "Recorrente");
+    assert_eq!(row.who.as_str(), "Fornecedor Luz");
+    // The breakdown is by provider; what has none comes last.
+    let spent = h.backend().get_fin_breakdown().row_data(0).unwrap();
     assert_eq!(
-        h.backend().get_fin_breakdown().row_data(1).unwrap().amount,
-        money(1595)
+        (spent.label.as_str(), spent.amount.as_str()),
+        ("Fornecedor Luz", money(1595).as_str())
     );
+
+    // Linking another one without remembering offers the same-named expense for linking too.
+    let transfer = rows(h.backend().get_fin_tx())
+        .iter()
+        .find(|t| t.description == "TRF.P/ FORNECEDOR A")
+        .unwrap()
+        .id;
+    h.backend().invoke_classify(transfer, 1, false);
+    assert_eq!(h.dialog(), "link-similar");
+    assert_eq!(h.backend().get_similar_count(), 1);
+    assert_eq!(
+        h.backend().get_similar_provider().as_str(),
+        "Fornecedor Luz"
+    );
+    h.snapshot("33b-link-similar-dialog");
+    h.backend().invoke_confirm_link_similar();
+    assert_eq!(h.dialog(), "", "{}", h.error());
+    assert_eq!(h.notice(), "Despesas associadas ao fornecedor.");
+    let linked = rows(h.backend().get_fin_tx())
+        .iter()
+        .filter(|t| t.description == "TRF.P/ FORNECEDOR A" && t.who.as_str() == "Fornecedor Luz")
+        .count();
+    assert_eq!(linked, 2);
 
     // --- Register a charge: bad input is explained inside the dialog.
     h.click("Registar quota");
@@ -163,57 +194,32 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(h.dialog(), "", "{}", h.error());
     assert_eq!(h.notice(), "Quota registada.");
 
-    // --- Match a payment: identify the payer, assign part of it, then undo.
+    // --- Identify the payer: the payment then counts towards that owner's quotas.
     let payment = tx_id(&h, "TR-IPS-RESIDENTE A", "214");
-    h.click("Associar pagamento: TR-IPS-RESIDENTE A");
-    assert_eq!(h.dialog(), "payment");
-    assert_eq!(h.backend().get_pay_available().as_str(), money(21400));
+    h.click("Identificar pagador: TR-IPS-RESIDENTE A");
+    assert_eq!(h.dialog(), "identify");
+    h.snapshot("35-identify-dialog");
     h.backend().invoke_identify(payment, 1, true);
-    assert_eq!(h.dialog(), "payment", "the dialog stays open");
+    assert_eq!(h.dialog(), "", "{}", h.error());
     assert_eq!(h.notice(), "Identificação do proprietário atualizada.");
-    assert_eq!(h.backend().get_pay_identity_index(), 1);
-    // Picking the charge suggests the most that can be assigned.
-    h.backend().invoke_pay_pick_charge(1);
-    assert_eq!(h.backend().get_pay_amount().as_str(), "214,00");
-    h.snapshot("35-payment-dialog");
-    h.backend()
-        .invoke_allocate(payment, 1, "999,00".into(), true);
-    assert!(
-        !h.error().is_empty(),
-        "cannot assign more than was received"
-    );
-    h.backend()
-        .invoke_allocate(payment, 1, "214,00".into(), true);
-    assert_eq!(h.notice(), "Pagamento associado.");
-    assert_eq!(h.dialog(), "payment");
-    assert!(!h.backend().get_pay_can_allocate());
-    assert_eq!(h.backend().get_pay_matches().row_count(), 1);
-    h.snapshot("36-payment-matched");
-    let match_id = h.backend().get_pay_matches().row_data(0).unwrap().id;
-    h.backend().invoke_unallocate(match_id);
-    assert_eq!(h.notice(), "Associação removida.");
-    assert!(h.backend().get_pay_can_allocate());
-    h.backend()
-        .invoke_allocate(payment, 1, "214,00".into(), false);
-    h.click("Fechar");
-    assert_eq!(h.dialog(), "");
     let row = rows(h.backend().get_fin_tx())
         .into_iter()
         .find(|t| t.id == payment)
         .unwrap();
-    assert_eq!(row.action.as_str(), "Associado");
+    assert_eq!(row.action.as_str(), "Alterar pagador");
     assert_eq!(row.who.as_str(), "Maria Silva · 1.º Esq.");
 
-    // --- Debt: 331,68 charged, 214,00 paid, overdue since 11 February.
+    // --- Debt: 331,68 charged. The payer was remembered, so their later transfer of 117,68
+    // (same name in the statement) was applied by itself: 214,00 + 117,68 settle the quota.
     h.click("Dívida");
     let account = h.backend().get_fin_accounts().row_data(0).unwrap();
     assert_eq!(account.name.as_str(), "Maria Silva");
-    assert_eq!(account.overdue.as_str(), money(11768));
-    assert!(account.has_overdue);
+    assert_eq!(account.outstanding.as_str(), money(0));
+    assert!(!account.has_overdue);
     let charge = h.backend().get_fin_charges().row_data(0).unwrap();
     assert_eq!(
         (charge.status.as_str(), charge.tone.as_str()),
-        ("Vencida", "rose")
+        ("Liquidada", "green")
     );
     h.snapshot("37-finances-debt");
 
@@ -237,76 +243,34 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(h.dialog(), "", "{}", h.error());
     assert_eq!(h.notice(), "Saldo transitado registado.");
     let account = h.backend().get_fin_accounts().row_data(0).unwrap();
-    assert_eq!(account.outstanding.as_str(), money(11768 + 10000));
+    assert_eq!(account.outstanding.as_str(), money(10000));
     // Choosing "Crédito" for the same account turns it into a credit, which offsets debt.
     h.click("Saldo transitado");
     h.backend().invoke_set_opening_balance(1, 1, "50,00".into());
     assert_eq!(h.dialog(), "", "{}", h.error());
     let account = h.backend().get_fin_accounts().row_data(0).unwrap();
-    assert_eq!(account.outstanding.as_str(), money(11768 - 5000));
+    assert_eq!(account.outstanding.as_str(), money(-5000));
 
-    // --- Tags: the remembered expense is there; add, reject a duplicate, edit, remove.
-    h.click("Etiquetas");
-    // The classified expense and the identified payer were both remembered.
+    // --- Names: the remembered provider name and payer name are there; one can be removed.
+    h.click("Nomes");
     assert_eq!(h.backend().get_fin_tags().row_count(), 2);
-    h.click("Nova etiqueta");
-    assert_eq!(h.dialog(), "tag");
-    h.snapshot("38-tag-dialog");
-    h.backend()
-        .invoke_save_tag(-1, "Limpeza".into(), "empresa de limpeza".into(), 1, 0, 0);
-    assert_eq!(h.notice(), "Etiqueta guardada.");
-    assert_eq!(h.backend().get_fin_tags().row_count(), 3);
-    // Creating a tag whose name-on-statement already exists updates that tag.
-    h.click("Nova etiqueta");
-    h.backend().invoke_save_tag(
-        -1,
-        "Limpeza geral".into(),
-        "empresa de limpeza".into(),
-        1,
-        0,
-        0,
-    );
-    assert_eq!(h.notice(), "Etiqueta guardada.");
-    assert_eq!(h.backend().get_fin_tags().row_count(), 3);
-    // An owner-payment tag needs an owner.
-    h.click("Nova etiqueta");
-    h.backend()
-        .invoke_save_tag(-1, "Maria".into(), "tr maria silva".into(), 0, 2, 0);
-    assert!(!h.error().is_empty());
-    h.backend()
-        .invoke_save_tag(-1, "Maria".into(), "tr maria silva".into(), 0, 2, 1);
-    assert_eq!(h.notice(), "Etiqueta guardada.");
-    let maria = rows(h.backend().get_fin_tags())
-        .into_iter()
-        .find(|t| t.name == "Maria")
-        .unwrap();
-    assert_eq!(maria.who.as_str(), "Maria Silva · 1.º Esq.");
-    h.backend().invoke_open_tag(maria.id);
-    assert_eq!(h.backend().get_tag_draft().account_index, 1);
-    // Editing a tag so that it collides with another one is refused, with a clear message.
-    h.backend().invoke_save_tag(
-        maria.id,
-        "Maria".into(),
-        "empresa de limpeza".into(),
-        1,
-        0,
-        0,
-    );
-    assert_eq!(
-        h.error(),
-        "Já existe uma etiqueta com este nome de correspondência e direção."
-    );
-    h.backend().invoke_close_dialog();
-    h.snapshot("39-finances-tags");
-    h.click("Remover etiqueta: Limpeza geral");
+    let names = rows(h.backend().get_fin_tags());
+    assert!(names
+        .iter()
+        .any(|n| n.name == "Fornecedor Luz" && n.category == "Fornecedor"));
+    assert!(names
+        .iter()
+        .any(|n| n.name == "Maria Silva · 1.º Esq." && n.category == "Proprietário"));
+    h.snapshot("39-finances-names");
+    h.click("Remover nome: TR IPS RESIDENTE A");
     assert_eq!(h.dialog(), "tag-remove");
     h.backend()
         .invoke_confirm_tag_remove(h.backend().get_tag_remove_id());
     assert_eq!(
         h.notice(),
-        "Etiqueta removida. Os movimentos anteriores foram preservados."
+        "Nome removido. Os movimentos anteriores foram preservados."
     );
-    assert_eq!(h.backend().get_fin_tags().row_count(), 3);
+    assert_eq!(h.backend().get_fin_tags().row_count(), 1);
 
     // --- The report: shown, then copied (tables and plain text).
     h.click("Resumo financeiro");
@@ -346,13 +310,10 @@ fn importing_classifying_charging_and_matching_payments() {
     let log = h.audit_log();
     for event in [
         "finance.statement.import",
-        "finance.transaction.classify",
+        "finance.transaction.link_provider",
         "finance.charge.create",
         "finance.transaction.identify",
-        "finance.payment.allocate",
-        "finance.payment.unallocate",
-        "finance.tag.create",
-        "finance.tag.delete",
+        "finance.name.delete",
         "finance.report.copy",
         "finance.report.export",
     ] {

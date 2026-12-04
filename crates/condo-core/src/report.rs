@@ -1,49 +1,15 @@
 //! Financial summary and the "Copiar para Word" clipboard payload.
 //! Ported from `inertia/lib/finance_report.ts`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{Datelike, NaiveDate};
 
-use crate::balances::{finance_balances, Charge, Payment};
+use crate::balances::{finance_balances_within, Charge, Credit};
 use crate::locale::{collate_pt, date, money};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ExpenseCategory {
-    Unclassified,
-    Recurring,
-    Extraordinary,
-}
-
-impl ExpenseCategory {
-    /// Display order used by the report.
-    pub const ALL: [Self; 3] = [Self::Unclassified, Self::Recurring, Self::Extraordinary];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unclassified => "unclassified",
-            Self::Recurring => "recurring",
-            Self::Extraordinary => "extraordinary",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "unclassified" => Some(Self::Unclassified),
-            "recurring" => Some(Self::Recurring),
-            "extraordinary" => Some(Self::Extraordinary),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Unclassified => "Por classificar",
-            Self::Recurring => "Recorrente",
-            Self::Extraordinary => "Extraordinária",
-        }
-    }
-}
+/// How an expense that was not incurred with a provider is shown in a report.
+pub const UNEXPECTED: &str = "Imprevista";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankTransaction {
@@ -53,8 +19,10 @@ pub struct BankTransaction {
     pub description: String,
     pub amount: i64,
     pub balance: i64,
-    pub category: ExpenseCategory,
-    pub tag_name: Option<String>,
+    /// The provider an expense was paid to, when it is linked to one.
+    pub provider_name: Option<String>,
+    /// The account an income came from, when it is linked to one.
+    pub account: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,71 +52,75 @@ fn table(title: &str, headers: &[&str], rows: Vec<Vec<String>>) -> ReportTable {
 pub fn financial_report(
     transactions: &[BankTransaction],
     charges: &[Charge],
-    payments: &[Payment],
     as_of: NaiveDate,
 ) -> FinanceReport {
-    build_report(transactions, charges, payments, None, as_of)
+    build_report(transactions, charges, None, as_of)
 }
 
 /// The report for one calendar year: movements dated in `year` (up to `today`) and charges
-/// falling due in `year`. Payments count whichever year the bank movement is from, so a quota
+/// falling due in `year`. Income counts whichever year the bank movement is from, so a quota
 /// paid in advance last December is not shown as owed. The bank balance is the latest statement
 /// on or before the end of the period, even if it predates the year.
 pub fn annual_report(
     transactions: &[BankTransaction],
     charges: &[Charge],
-    payments: &[Payment],
     year: i32,
     today: NaiveDate,
 ) -> FinanceReport {
     let start = NaiveDate::from_ymd_opt(year, 1, 1).expect("valid year");
     let end = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid year");
-    let in_year: Vec<Charge> = charges
-        .iter()
-        .filter(|c| c.due_date >= start && c.due_date <= end)
-        .cloned()
-        .collect();
-    build_report(
-        transactions,
-        &in_year,
-        payments,
-        Some(start),
-        end.min(today),
-    )
+    build_report(transactions, charges, Some((start, end)), end.min(today))
 }
 
 fn build_report(
     transactions: &[BankTransaction],
     charges: &[Charge],
-    payments: &[Payment],
-    period_start: Option<NaiveDate>,
+    period: Option<(NaiveDate, NaiveDate)>,
     as_of: NaiveDate,
 ) -> FinanceReport {
+    let period_start = period.map(|(start, _)| start);
     // Newest first; ties broken by id so the latest import wins.
     let mut known: Vec<&BankTransaction> =
         transactions.iter().filter(|t| t.date <= as_of).collect();
     known.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
     let latest = known.first().copied();
-    let ids: HashSet<i64> = known.iter().map(|t| t.id).collect();
     let recorded: Vec<&BankTransaction> = known
         .iter()
         .copied()
         .filter(|t| period_start.is_none_or(|start| t.date >= start))
         .collect();
 
-    let matched: Vec<Payment> = payments
+    // What each account has paid: the income linked to it, whatever year it arrived in.
+    let credits: Vec<Credit> = known
         .iter()
-        .filter(|p| ids.contains(&p.transaction_id))
-        .cloned()
+        .filter(|t| t.amount > 0)
+        .filter_map(|t| {
+            t.account.map(|(owner_id, unit_id)| Credit {
+                owner_id,
+                unit_id,
+                amount: t.amount,
+            })
+        })
         .collect();
-    let balances = finance_balances(charges, &matched, as_of);
+    let balances = finance_balances_within(charges, &credits, as_of, period);
 
     let income: i64 = recorded.iter().map(|t| t.amount.max(0)).sum();
     let expenses: i64 = recorded.iter().map(|t| -t.amount.min(0)).sum();
-    let paid: i64 = matched.iter().map(|p| p.amount).sum();
-    let outstanding: i64 = balances.charges.iter().map(|c| c.outstanding).sum();
-    // Per account, so an opening credit offsets its owner's debt but never another's.
+    let linked: i64 = recorded
+        .iter()
+        .filter(|t| t.amount > 0 && t.account.is_some())
+        .map(|t| t.amount)
+        .sum();
+    // Per account, so an owner's credit offsets their own debt but never another's.
+    let outstanding: i64 = balances.accounts.iter().map(|a| a.outstanding).sum();
     let overdue: i64 = balances.accounts.iter().map(|a| a.overdue).sum();
+    // Quotas not yet due that income has not reached; an account's credit is not taken off them.
+    let not_yet_due: i64 = balances
+        .charges
+        .iter()
+        .filter(|c| c.charge.due_date >= as_of)
+        .map(|c| c.outstanding)
+        .sum();
 
     let row = |label: &str, value: String| vec![label.to_owned(), value];
     let totals = table(
@@ -165,49 +137,61 @@ fn build_report(
                 "Resultado dos movimentos importados",
                 money(income - expenses),
             ),
-            row("Pagamentos associados a quotas", money(paid)),
-            row("Entradas por associar a quotas", money(income - paid)),
+            row("Entradas de proprietários", money(linked)),
+            row("Entradas sem proprietário", money(income - linked)),
             row(
                 "Quotas registadas",
-                money(charges.iter().map(|c| c.amount).sum()),
+                money(balances.accounts.iter().map(|a| a.charged).sum()),
             ),
             row("Quotas por liquidar", money(outstanding)),
             row("Dívida vencida", money(overdue)),
-            row(
-                "Quotas por liquidar não vencidas",
-                money(outstanding - overdue),
-            ),
+            row("Quotas por liquidar não vencidas", money(not_yet_due)),
         ],
     );
 
+    let provider_of = |t: &BankTransaction| {
+        t.provider_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(UNEXPECTED)
+            .to_owned()
+    };
+
+    // Expenses by provider, those without one last.
+    let mut by_provider: Vec<(String, i64)> = Vec::new();
+    let mut provider_index: HashMap<String, usize> = HashMap::new();
+    for transaction in recorded.iter().filter(|t| t.amount < 0) {
+        let provider = provider_of(transaction);
+        let i = *provider_index.entry(provider.clone()).or_insert_with(|| {
+            by_provider.push((provider, 0));
+            by_provider.len() - 1
+        });
+        by_provider[i].1 -= transaction.amount;
+    }
+    by_provider.sort_by(|a, b| {
+        (a.0 == UNEXPECTED)
+            .cmp(&(b.0 == UNEXPECTED))
+            .then_with(|| collate_pt(&a.0, &b.0))
+    });
     let expense_table = table(
-        "Despesas por classificação",
-        &["Classificação", "Valor"],
-        ExpenseCategory::ALL
-            .iter()
-            .map(|category| {
-                let total: i64 = recorded
-                    .iter()
-                    .filter(|t| t.amount < 0 && t.category == *category)
-                    .map(|t| -t.amount)
-                    .sum();
-                row(category.label(), money(total))
-            })
+        "Despesas por fornecedor",
+        &["Fornecedor", "Valor"],
+        by_provider
+            .into_iter()
+            .map(|(provider, total)| row(&provider, money(total)))
             .collect(),
     );
 
-    // Expenses grouped by (tag name or bank description, category), in order of first appearance.
-    let mut names: Vec<(String, ExpenseCategory, i64)> = Vec::new();
-    let mut index: HashMap<(String, ExpenseCategory), usize> = HashMap::new();
+    // Expenses grouped by (bank description, provider), in order of first appearance.
+    let mut names: Vec<(String, String, i64)> = Vec::new();
+    let mut index: HashMap<(String, String), usize> = HashMap::new();
     for transaction in recorded.iter().filter(|t| t.amount < 0) {
-        let name = match transaction.tag_name.as_deref() {
-            Some(tag) if !tag.is_empty() => tag.to_owned(),
-            _ => transaction.description.clone(),
-        };
+        let name = transaction.description.clone();
+        let provider = provider_of(transaction);
         let i = *index
-            .entry((name.clone(), transaction.category))
+            .entry((name.clone(), provider.clone()))
             .or_insert_with(|| {
-                names.push((name, transaction.category, 0));
+                names.push((name, provider, 0));
                 names.len() - 1
             });
         names[i].2 -= transaction.amount;
@@ -215,10 +199,10 @@ fn build_report(
     names.sort_by(|a, b| collate_pt(&a.0, &b.0));
     let names_table = table(
         "Despesas por nome",
-        &["Nome / etiqueta", "Classificação", "Valor"],
+        &["Nome no extrato", "Fornecedor", "Valor"],
         names
             .into_iter()
-            .map(|(name, category, amount)| vec![name, category.label().to_owned(), money(amount)])
+            .map(|(name, provider, amount)| vec![name, provider, money(amount)])
             .collect(),
     );
 
@@ -414,8 +398,8 @@ mod tests {
             description: "Bank fee".into(),
             amount: -750,
             balance: 492_211,
-            category: ExpenseCategory::Recurring,
-            tag_name: None,
+            provider_name: None,
+            account: None,
         }
     }
 
@@ -448,6 +432,7 @@ mod tests {
                 date: d(2025, 2, 1),
                 amount: 4_000,
                 balance: 496_211,
+                account: Some((1, 1)),
                 ..base()
             },
             BankTransaction {
@@ -455,24 +440,11 @@ mod tests {
                 date: d(2025, 3, 1),
                 amount: 6_000,
                 balance: 502_211,
+                account: Some((1, 1)),
                 ..base()
             },
         ];
-        let payments = [
-            Payment {
-                id: 1,
-                transaction_id: 2,
-                charge_id: 1,
-                amount: 4_000,
-            },
-            Payment {
-                id: 2,
-                transaction_id: 3,
-                charge_id: 1,
-                amount: 6_000,
-            },
-        ];
-        let report = financial_report(&transactions, &charges(), &payments, d(2025, 2, 1));
+        let report = financial_report(&transactions, &charges(), d(2025, 2, 1));
         let totals: HashMap<&str, &str> = report.tables[0]
             .rows
             .iter()
@@ -494,10 +466,10 @@ mod tests {
     fn creates_word_compatible_html_tables_and_plain_text_while_escaping_imported_names() {
         let transactions = [BankTransaction {
             description: "<img src=x onerror=alert(1)>".into(),
-            tag_name: Some("Lift & \"repairs\"".into()),
+            provider_name: Some("Lift & \"repairs\"".into()),
             ..base()
         }];
-        let report = financial_report(&transactions, &charges(), &[], d(2025, 2, 1));
+        let report = financial_report(&transactions, &charges(), d(2025, 2, 1));
         let clipboard = report_clipboard(&report);
 
         assert!(clipboard.html.contains("<table"));
@@ -515,41 +487,56 @@ mod tests {
 
     #[test]
     fn handles_an_empty_condominium_without_inventing_a_bank_balance() {
-        let report = financial_report(&[], &[], &[], d(2025, 2, 1));
+        let report = financial_report(&[], &[], d(2025, 2, 1));
         assert_eq!(report.statement_date, None);
         assert_eq!(report.tables[0].rows[0][1], "Sem extratos");
         assert!(report_clipboard(&report).text.contains("Sem registos."));
     }
 
     #[test]
-    fn groups_expenses_by_name_and_sorts_with_portuguese_collation() {
-        let tx = |id, desc: &str, amount, category| BankTransaction {
+    fn groups_expenses_by_provider_and_by_name_with_portuguese_collation() {
+        let tx = |id, desc: &str, amount, provider: Option<&str>| BankTransaction {
             id,
             description: desc.into(),
             amount,
-            category,
+            provider_name: provider.map(str::to_owned),
             ..base()
         };
         let transactions = [
-            tx(1, "Zé", -100, ExpenseCategory::Recurring),
-            tx(2, "Álvaro", -200, ExpenseCategory::Recurring),
-            tx(3, "Zé", -300, ExpenseCategory::Recurring),
-            tx(4, "Zé", -50, ExpenseCategory::Extraordinary),
+            tx(1, "Zé", -100, None),
+            tx(2, "Álvaro", -200, Some("Água")),
+            tx(3, "Zé", -300, None),
+            tx(4, "Zé", -50, Some("Eletricidade")),
         ];
-        let report = financial_report(&transactions, &[], &[], d(2025, 2, 1));
+        let report = financial_report(&transactions, &[], d(2025, 2, 1));
+        // By provider: in Portuguese order, with what has no provider last.
+        let providers: Vec<_> = report.tables[1]
+            .rows
+            .iter()
+            .map(|r| (r[0].as_str(), r[1].clone()))
+            .collect();
+        assert_eq!(
+            providers,
+            [
+                ("Água", money(200)),
+                ("Eletricidade", money(50)),
+                ("Imprevista", money(400))
+            ]
+        );
+
         let rows = &report.tables[2].rows;
         let names: Vec<_> = rows
             .iter()
             .map(|r| (r[0].as_str(), r[1].as_str()))
             .collect();
         // Equal names keep first-seen order, and transactions are walked newest first
-        // (same date, so highest id first): the extraordinary Zé (id 4) is seen before the others.
+        // (same date, so highest id first): the Zé of Eletricidade (id 4) is seen before the others.
         assert_eq!(
             names,
             [
-                ("Álvaro", "Recorrente"),
-                ("Zé", "Extraordinária"),
-                ("Zé", "Recorrente")
+                ("Álvaro", "Água"),
+                ("Zé", "Eletricidade"),
+                ("Zé", "Imprevista")
             ]
         );
         assert_eq!(rows[1][2], money(50));
@@ -566,9 +553,15 @@ mod tests {
             ..base()
         };
         let transactions = [
-            tx(1, d(2024, 12, 20), 10_000, 400_000),
+            BankTransaction {
+                account: Some((1, 1)),
+                ..tx(1, d(2024, 12, 20), 10_000, 400_000)
+            },
             tx(2, d(2025, 1, 10), -750, 399_250),
-            tx(3, d(2025, 6, 1), 5_000, 404_250),
+            BankTransaction {
+                account: Some((1, 1)),
+                ..tx(3, d(2025, 6, 1), 5_000, 404_250)
+            },
             tx(4, d(2026, 1, 5), -9_999, 394_251),
         ];
         let charge = |id, due| Charge {
@@ -576,27 +569,10 @@ mod tests {
             due_date: due,
             ..charges()[0].clone()
         };
-        // Charge 1 is last year's; 2 and 3 fall due in 2025 (3 is paid in advance in 2024).
-        let all = [
-            charge(1, d(2024, 12, 31)),
-            charge(2, d(2025, 1, 31)),
-            charge(3, d(2025, 2, 28)),
-        ];
-        let payments = [
-            Payment {
-                id: 1,
-                transaction_id: 1,
-                charge_id: 3,
-                amount: 10_000,
-            },
-            Payment {
-                id: 2,
-                transaction_id: 3,
-                charge_id: 2,
-                amount: 5_000,
-            },
-        ];
-        let report = annual_report(&transactions, &all, &payments, 2025, d(2026, 3, 1));
+        // Two quotas fall due in 2025. The 150 € the account paid (100 € of it in December) cover
+        // them oldest first, so the first is settled in advance and the second is half paid.
+        let all = [charge(2, d(2025, 1, 31)), charge(3, d(2025, 2, 28))];
+        let report = annual_report(&transactions, &all, 2025, d(2026, 3, 1));
         let totals: HashMap<&str, &str> = report.tables[0]
             .rows
             .iter()
@@ -625,7 +601,7 @@ mod tests {
                 ..base()
             },
         ];
-        let report = annual_report(&transactions, &[], &[], 2025, d(2025, 6, 30));
+        let report = annual_report(&transactions, &[], 2025, d(2025, 6, 30));
         assert_eq!(report.as_of, d(2025, 6, 30));
         assert_eq!(report.tables[0].rows[2][1], money(750));
     }
@@ -636,7 +612,7 @@ mod tests {
             description: "<img src=x onerror=alert(1)>".into(),
             ..base()
         }];
-        let report = annual_report(&transactions, &charges(), &[], 2025, d(2025, 6, 30));
+        let report = annual_report(&transactions, &charges(), 2025, d(2025, 6, 30));
         let html = report_document(&report, d(2025, 7, 1));
 
         assert!(html.starts_with("<!DOCTYPE html>"));

@@ -10,7 +10,7 @@ file over any other doc when they disagree.
 ## 1. What this is, in one paragraph
 
 A **native desktop app** for running one condominium in Portugal: owners, residents and units, bank
-statement import and payment matching, and email announcements. There is **no server, no browser
+statement import, owner credits, and email announcements. There is **no server, no browser
 and no web view**. The UI is [Slint](https://slint.dev) (think "React-like declarative UI, compiled
 to native code"), data is a single **SQLite** file, and the UI language is pt-PT.
 
@@ -36,7 +36,7 @@ Dependencies point one way: `ui → app → mail → db → core`, plus `db → 
 Nothing below `condo-ui` knows Slint exists.
 
 ```
-condo-core   pure logic: money (i64 cents), pt-PT formatting, statement parser, tags, balances, report
+condo-core   pure logic: money (i64 cents), pt-PT formatting, statement parser, name matching, balances, report
 condo-audit  append-only JSON Lines audit log, rotated by size
 condo-db     schema, migrations, EVERY state-changing service (transaction + audit row)
 condo-mail   SMTP transport, retrying queue runner, SMTP settings storage
@@ -117,8 +117,8 @@ Two roles relate a **person** (table `people`) to a **unit**, both dated in `occ
 
 The "one active owner / resident" rule is checked by `residency::assign` (with a friendly message)
 and by triggers (`occupancies_one_active_*`). It is not a unique index on purpose: a database from
-before the rule can hold several active owners, and upgrading must not fail on them. The stored
-tag category is still called `resident_payment`, as before; it means an owner's payment.
+before the rule can hold several active owners, and upgrading must not fail on them. Old export files
+still call an owner's payment tag `resident_payment`; the importer converts it.
 
 ## 5. Conventions you must keep
 
@@ -173,14 +173,14 @@ radius.
 * **Why critical**: this is the only copy of the user's data; there is no server backup.
 * **Invariants**: `PRAGMA foreign_keys=ON` on every connection; WAL mode; one `BEGIN IMMEDIATE` per
   mutation; audit row in the same transaction; migrations append-only; the schema's `CHECK`
-  constraints are part of the business rules (for example an owner payment tag must have an
+  constraints are part of the business rules (for example an owner's statement name must have an
   owner and unit; a payment link requires `amount > 0`).
 * **Gotcha**: the background mail thread opens its **own** `Connection`. SQLite WAL plus a 5 s busy
   timeout makes that safe; do not share one connection across threads.
 
 ### 6.2 Finance: statement import, matching, balances, report
 
-* **Files**: [condo-core/src/{statement,tags,balances,report,locale}.rs](../crates/condo-core/src),
+* **Files**: [condo-core/src/{statement,names,balances,report,locale}.rs](../crates/condo-core/src),
   [condo-db/src/finance.rs](../crates/condo-db/src/finance.rs),
   [condo-ui/src/controller/finance.rs](../crates/condo-ui/src/controller/finance.rs),
   [viewmodel/finance.rs](../crates/condo-ui/src/viewmodel/finance.rs).
@@ -188,8 +188,11 @@ radius.
 * **Key behaviours**:
   * Import parses Portuguese number formats (`1.234,56`), dedupes with a SHA-256 `fingerprint`
     column (UNIQUE), so re-importing the same file is safe.
-  * Classification is driven by the tag registry (exact and "contains", accent- and case-insensitive).
-  * Payments can be partial; `allocate`/`unallocate` must keep charge balances consistent.
+  * Linking is driven by statement names (exact and "contains", accent- and case-insensitive):
+    a provider's name links an expense to the provider, an owner's name identifies the payer.
+    An expense with no provider is an unexpected one; there are no tags.
+  * Quota payment is derived: the income linked to an account covers its quotas oldest first
+    (`finance_balances` in `condo-core/src/balances.rs`). Nothing is allocated per quota.
 * **Safety net**: the **golden report test**
   ([condo-db/tests/golden_report.rs](../crates/condo-db/tests/golden_report.rs) against
   `fixtures/golden_report.txt`) compares output byte for byte with the approved report. If it fails,
@@ -207,9 +210,8 @@ radius.
 * **What follows the year**: movements, month filter, tiles, quota list, announcements, the annual
   report, and units and people (shown as they were at the year's end, through `Directory::as_of`).
 * **Debt does not follow the year**: it is the real total today, so an unpaid quota of an earlier
-  year stays in the debt (and is listed in later years) until payments cover it.
-* **Not yet allocated income** does not reduce debt: a payment counts only once it is matched to a
-  quota.
+  year stays in the debt (and is listed in later years) until the account's income covers it.
+* **Income with no owner** does not reduce debt: it counts once it is identified with an owner.
 
 ### 6.3 Backup, restore, and JSON export/import
 

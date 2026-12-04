@@ -9,12 +9,12 @@ import { Shell } from "shell.slint";
 import { FadeIn } from "components.slint";
 import { SettingsPage, RestoreDialog, ImportDialog } from "settings.slint";
 import { AnnouncementsPage, AnnouncementPage, NewAnnouncementDialog, QueueConfirmDialog } from "announcements.slint";
-import { FinancesPage, ChargeDialog, OpeningDialog, ClassifyDialog, PaymentDialog, TagDialog, TagRemoveDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
+import { FinancesPage, ChargeDialog, OpeningDialog, ClassifyDialog, IdentifyDialog, TagRemoveDialog, LinkSimilarDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
 import { ProvidersPage, ProviderDialog, ProviderTagDialog, ProviderRemoveDialog } from "providers.slint";
 import { NotesPage, NoteDialog, NoteRemoveDialog } from "notes.slint";
 import { OverviewPage, UnitsPage, PeoplePage, UnitDialog, OnboardDialog, OffboardDialog, EditPersonDialog, DetailDialog } from "residency.slint";
 
-export { Backend, UnitRow, RelationRow, StatCard, ActivityRow, TxRow, AccountRow, ChargeRow, TagRow, ProviderRow, ProviderTagRow, NoteRow, NoteDraft, ProviderDraft, ProviderTagDraft, BreakdownRow, MatchRow, TagDraft, ReportSection, AnnRow, JobRow } from "state.slint";
+export { Backend, UnitRow, RelationRow, StatCard, ActivityRow, TxRow, AccountRow, ChargeRow, TagRow, ProviderRow, ProviderTagRow, NoteRow, NoteDraft, ProviderDraft, ProviderTagDraft, BreakdownRow, ReportSection, AnnRow, JobRow } from "state.slint";
 
 export component AppWindow inherits Window {
     title: "Meu Condomínio";
@@ -175,12 +175,12 @@ export component AppWindow inherits Window {
         height: parent.height;
     }
 
-    if Backend.screen == "main" && Backend.dialog == "payment": PaymentDialog {
+    if Backend.screen == "main" && Backend.dialog == "identify": IdentifyDialog {
         width: parent.width;
         height: parent.height;
     }
 
-    if Backend.screen == "main" && Backend.dialog == "tag": TagDialog {
+    if Backend.screen == "main" && Backend.dialog == "link-similar": LinkSimilarDialog {
         width: parent.width;
         height: parent.height;
     }
