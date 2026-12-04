@@ -330,17 +330,11 @@ fn an_upgraded_database_tells_the_person_where_the_safety_copy_is() {
     // Make the data folder look like it was left by the previous schema version.
     {
         let conn = condo_db::rusqlite::Connection::open(paths.database()).unwrap();
-        // Undo the latest migration (no allocations), leaving what schema 10 looked like: the
-        // table of payments back (empty) and the movements with their flag again.
+        // Undo the latest migration (income shares), leaving what schema 11 looked like.
         // Update this together with the migration list when a newer one is added.
         conn.execute_batch(
-            "CREATE TABLE finance_payments (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               transaction_id INTEGER NOT NULL REFERENCES finance_transactions (id),
-               charge_id INTEGER NOT NULL REFERENCES finance_charges (id),
-               amount INTEGER NOT NULL);
-             ALTER TABLE finance_transactions ADD COLUMN auto_apply INTEGER NOT NULL DEFAULT 1;
-             PRAGMA user_version = 10;",
+            "DROP TABLE finance_income_shares;
+             PRAGMA user_version = 11;",
         )
         .unwrap();
     }
@@ -356,7 +350,7 @@ fn an_upgraded_database_tells_the_person_where_the_safety_copy_is() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
-    assert!(copies[0].ends_with("-v10-to-v11.db"), "{copies:?}");
+    assert!(copies[0].ends_with("-v11-to-v12.db"), "{copies:?}");
     h.snapshot("73-upgrade-notice");
 
     // Only once: the next start finds nothing to upgrade and says nothing.
