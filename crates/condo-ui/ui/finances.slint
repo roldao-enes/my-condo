@@ -1046,7 +1046,7 @@ export component OpeningDialog inherits Modal {
     Text {
         wrap: word-wrap;
         color: Theme.muted;
-        text: "Saldo que o proprietário trazia de 2025 e anos anteriores, quando o condomínio ainda não era gerido nesta aplicação. Escolha «Dívida» se deve ao condomínio ou «Crédito» se pagou adiantado. Fica como uma quota de 31/12/2025; voltar a registar o mesmo proprietário corrige o valor.";
+        text: "Saldo que o proprietário trazia de 2025 e anos anteriores, quando o condomínio ainda não era gerido nesta aplicação. Escolha «Dívida» se deve ao condomínio, «Crédito» se pagou adiantado ou «Regularizado» se não traz nada. Fica como uma quota de 31/12/2025; voltar a registar o mesmo proprietário corrige o valor, e «Regularizado» retira-o.";
     }
 
     account := SelectField {
@@ -1056,12 +1056,13 @@ export component OpeningDialog inherits Modal {
 
     kind := SelectField {
         label: "Tipo de saldo";
-        model: ["Dívida (deve ao condomínio)", "Crédito (pagou adiantado)"];
+        model: ["Dívida (deve ao condomínio)", "Crédito (pagou adiantado)", "Regularizado (sem saldo)"];
     }
 
     amount := TextField {
         label: "Montante (EUR)";
-        placeholder: "0,00";
+        placeholder: kind.current-index == 2 ? "Sem montante" : "0,00";
+        enabled: kind.current-index != 2;
         accepted => {
             Backend.set-opening-balance(account.current-index, kind.current-index, self.text);
         }
@@ -1183,6 +1184,18 @@ export component IdentifyDialog inherits Modal {
         wrap: word-wrap;
     }
 
+    // The exception, kept out of the way: one transfer that pays for several units.
+    HorizontalLayout {
+        alignment: start;
+        AppButton {
+            kind: "ghost";
+            text: "Dividir entre várias frações";
+            clicked => {
+                Backend.open-split(Backend.identify-target.id);
+            }
+        }
+    }
+
     if Backend.form-error != "": InlineError {
         text: Backend.form-error;
     }
@@ -1193,6 +1206,120 @@ export component IdentifyDialog inherits Modal {
         }
         cancel => {
             Backend.close-dialog();
+        }
+    }
+}
+
+export component SplitDialog inherits Modal {
+    title: "Dividir pagamento";
+    card-width: 600px;
+    close => {
+        Backend.close-dialog();
+    }
+
+    VerticalLayout {
+        spacing: 2px;
+        SelectableText {
+            text: Backend.split-target.description;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        SelectableText {
+            text: Backend.split-target.date + " · " + Backend.split-target.amount;
+            font-size: 13px;
+            color: Theme.muted;
+        }
+    }
+
+    SelectableText {
+        text: "Indique quanto desta transferência paga cada fração. As partes têm de somar exatamente o valor total, e cada uma conta só para as quotas da sua fração.";
+        font-size: 13px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+
+    for row[i] in Backend.split-rows: HorizontalLayout {
+        spacing: 10px;
+        SelectField {
+            label: "Proprietário / fração";
+            model: Backend.account-options;
+            current-index: row.account;
+            horizontal-stretch: 1;
+            selected(index) => {
+                Backend.split-set-account(i, index);
+            }
+        }
+
+        TextField {
+            label: "Montante (EUR)";
+            placeholder: "0,00";
+            text: row.amount;
+            width: 130px;
+            edited(value) => {
+                Backend.split-set-amount(i, value);
+            }
+        }
+
+        if Backend.split-rows.length > 2: VerticalLayout {
+            alignment: end;
+            AppButton {
+                kind: "ghost";
+                text: "Remover";
+                clicked => {
+                    Backend.split-remove(i);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: Backend.split-summary;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                color: Backend.split-balanced ? Theme.green-text : Theme.danger;
+            }
+        }
+
+        if Backend.split-rows.length < 8: AppButton {
+            kind: "ghost";
+            text: "Adicionar fração";
+            clicked => {
+                Backend.split-add();
+            }
+        }
+    }
+
+    if Backend.form-error != "": InlineError {
+        text: Backend.form-error;
+    }
+    FormActions {
+        submit-text: "Guardar divisão";
+        submit => {
+            Backend.confirm-split();
+        }
+        cancel => {
+            Backend.close-dialog();
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        AppButton {
+            kind: "ghost";
+            text: "Afinal é de um só proprietário";
+            clicked => {
+                Backend.open-identify-one(Backend.split-target.id);
+            }
         }
     }
 }

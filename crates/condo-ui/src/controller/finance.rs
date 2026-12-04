@@ -10,7 +10,7 @@ use condo_core::occupancy::UnitRole;
 use condo_core::report::{annual_report, financial_report, report_clipboard, report_document};
 use condo_core::statement::{decode_statement, parse_money};
 use condo_db::budget::{self, Emission, LineInput};
-use condo_db::finance::{self, NewCharge};
+use condo_db::finance::{self, NewCharge, ShareInput};
 use condo_db::providers;
 use condo_db::ServiceError;
 use slint::ComponentHandle;
@@ -19,10 +19,21 @@ use super::{friendly, model, strings, Controller};
 use crate::viewmodel::finance as fin;
 use crate::{
     AccountRow, AppWindow, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow, ReportSection,
-    StatCard, TagRow, TxRow,
+    SplitRow, StatCard, TagRow, TxRow,
 };
 
 /// Largest statement accepted, as in the web app.
+/// An income being split between units: the transfer, and the lines typed so far (the account
+/// picked, as a picker index with 0 for none, and the amount as typed).
+pub(super) struct SplitDraft {
+    tx_id: i64,
+    total: i64,
+    rows: Vec<(i32, String)>,
+}
+
+/// Most units one transfer can be split between in the dialog.
+const MAX_SPLIT_ROWS: usize = 8;
+
 /// The numbers of instalments offered when issuing quotas.
 const INSTALMENTS: [u32; 6] = [1, 2, 3, 4, 6, 12];
 const MAX_STATEMENT_BYTES: u64 = 2 * 1024 * 1024;
@@ -35,6 +46,10 @@ fn parse_money_or_zero(amount: &str) -> Result<i64, ServiceError> {
         parse_money(amount).map_err(ServiceError::from)
     }
 }
+
+/// Choices of the opening balance dialog's *Tipo de saldo*.
+const OPENING_CREDIT: i32 = 1;
+const OPENING_SETTLED: i32 = 2;
 
 fn invalid(message: &str) -> ServiceError {
     ServiceError::InvalidInput(message.to_owned())
@@ -586,21 +601,38 @@ impl Controller {
         self.open_dialog(ui, "opening");
     }
 
-    /// `kind` is 0 for debt (the owner owes) and 1 for credit (the owner paid ahead); `amount` is
-    /// always a positive number.
+    /// `kind` is 0 for debt (the owner owes), 1 for credit (the owner paid ahead) and 2 for
+    /// settled (nothing carried over). `amount` is always a positive number; for "settled" it is
+    /// left empty (or zero), and a zero under debt or credit means the same as "settled".
     pub fn set_opening_balance(&mut self, ui: &AppWindow, account: i32, kind: i32, amount: &str) {
         let intent = "set an opening balance".to_owned();
         let parsed = (|| {
             let (owner_id, unit_id) = self
                 .account_at(account)
                 .ok_or_else(|| invalid("Selecione um proprietário."))?;
-            let cents = parse_money(amount)?;
-            if cents <= 0 {
+            let typed = !amount.trim().is_empty();
+            if kind != OPENING_SETTLED && !typed {
+                return Err(invalid(
+                    "Indique o montante, ou escolha «Regularizado» se não há saldo.",
+                ));
+            }
+            let cents = if typed { parse_money(amount)? } else { 0 };
+            if cents < 0 {
                 return Err(invalid(
                     "Indique um montante positivo e escolha se é dívida ou crédito.",
                 ));
             }
-            Ok((owner_id, unit_id, if kind == 1 { -cents } else { cents }))
+            if kind == OPENING_SETTLED && cents != 0 {
+                return Err(invalid(
+                    "«Regularizado» não leva montante: deixe-o vazio, ou escolha dívida ou crédito.",
+                ));
+            }
+            let signed = if kind == OPENING_CREDIT {
+                -cents
+            } else {
+                cents
+            };
+            Ok((owner_id, unit_id, signed))
         })();
         let (owner_id, unit_id, cents) = match parsed {
             Ok(parsed) => parsed,
@@ -616,11 +648,18 @@ impl Controller {
             ui,
             "finance.opening.set",
             &intent,
-            "Saldo transitado registado.",
+            if cents == 0 {
+                "Saldo transitado regularizado: nada transita."
+            } else {
+                "Saldo transitado registado."
+            },
             move |conn, actor, _| {
                 finance::set_opening_balance(conn, actor, owner_id, unit_id, cents)
             },
-            move |id| format!("{note} (charge #{id})"),
+            move |id| match *id {
+                Some(id) => format!("{note} (charge #{id})"),
+                None => format!("{note} (nothing carried over)"),
+            },
         );
     }
 
@@ -731,8 +770,20 @@ impl Controller {
 
     // --- Payers -------------------------------------------------------------------------
 
-    /// Opens the dialog that says which owner and unit an income came from.
+    /// Opens the dialog that says which owner and unit an income came from. An income that was
+    /// split between units opens the split instead, which is where it is changed.
     pub fn open_identify(&mut self, ui: &AppWindow, id: i32) {
+        if self
+            .transaction(i64::from(id))
+            .is_some_and(|t| t.is_split())
+        {
+            return self.open_split(ui, id);
+        }
+        self.open_identify_one(ui, id);
+    }
+
+    /// The usual dialog: one owner and unit for the whole income.
+    pub fn open_identify_one(&mut self, ui: &AppWindow, id: i32) {
         let (Some(row), Some(tx)) = (self.row_of(i64::from(id)), self.transaction(i64::from(id)))
         else {
             return;
@@ -785,6 +836,199 @@ impl Controller {
                 )
             },
         );
+    }
+
+    // --- Splitting an income between units ----------------------------------------------
+
+    fn split_index(&self, account: (i64, i64)) -> i32 {
+        self.accounts
+            .iter()
+            .position(|a| *a == account)
+            .map_or(0, |i| i as i32 + 1)
+    }
+
+    /// Opens the dialog that divides one transfer between the units it pays for. It starts from
+    /// the current split, or from what the payer's units owe, oldest quotas first.
+    pub fn open_split(&mut self, ui: &AppWindow, id: i32) {
+        let id = i64::from(id);
+        let (Some(row), Some(data), Some(tx)) =
+            (self.row_of(id), self.finance.as_ref(), self.transaction(id))
+        else {
+            return;
+        };
+        if tx.amount <= 0 {
+            return;
+        }
+        let total = tx.amount;
+        let mut rows: Vec<(i32, String)> = fin::suggest_split(data, tx, self.today())
+            .into_iter()
+            .map(|(account, cents)| {
+                (
+                    self.split_index(account),
+                    if cents > 0 {
+                        amount_input(cents)
+                    } else {
+                        String::new()
+                    },
+                )
+            })
+            .take(MAX_SPLIT_ROWS)
+            .collect();
+        while rows.len() < 2 {
+            rows.push((0, String::new()));
+        }
+        self.split = Some(SplitDraft {
+            tx_id: id,
+            total,
+            rows,
+        });
+        ui.global::<Backend>().set_split_target(tx_row(&row));
+        self.show_split(ui, true);
+        self.open_dialog(ui, "identify-split");
+    }
+
+    /// Shows the lines (when `rows` is set; typing never redraws them) and what is still to
+    /// share out.
+    fn show_split(&self, ui: &AppWindow, rows: bool) {
+        let Some(draft) = &self.split else { return };
+        let backend = ui.global::<Backend>();
+        // Any edit makes an earlier complaint stale.
+        backend.set_form_error("".into());
+        if rows {
+            backend.set_split_rows(model(
+                draft
+                    .rows
+                    .iter()
+                    .map(|(account, amount)| SplitRow {
+                        account: *account,
+                        amount: amount.clone().into(),
+                    })
+                    .collect(),
+            ));
+        }
+        let mut shared = 0;
+        let mut valid = true;
+        for (_, amount) in &draft.rows {
+            if amount.trim().is_empty() {
+                continue;
+            }
+            match parse_money(amount) {
+                Ok(cents) if cents >= 0 => shared += cents,
+                _ => valid = false,
+            }
+        }
+        let left = draft.total - shared;
+        let (text, balanced) = if !valid {
+            ("Há um montante inválido.".to_owned(), false)
+        } else if left == 0 {
+            (format!("Soma certa: {}", money(draft.total)), true)
+        } else if left > 0 {
+            (format!("Falta atribuir {}", money(left)), false)
+        } else {
+            (format!("Excede em {}", money(-left)), false)
+        };
+        backend.set_split_summary(text.into());
+        backend.set_split_balanced(balanced);
+    }
+
+    pub fn split_add(&mut self, ui: &AppWindow) {
+        let Some(draft) = &mut self.split else { return };
+        if draft.rows.len() >= MAX_SPLIT_ROWS {
+            return;
+        }
+        // A new line proposes what is still to share out.
+        let shared: i64 = draft
+            .rows
+            .iter()
+            .filter_map(|(_, amount)| parse_money(amount).ok())
+            .sum();
+        let left = draft.total - shared;
+        draft.rows.push((
+            0,
+            if left > 0 {
+                amount_input(left)
+            } else {
+                String::new()
+            },
+        ));
+        self.show_split(ui, true);
+    }
+
+    pub fn split_remove(&mut self, ui: &AppWindow, row: i32) {
+        let Some(draft) = &mut self.split else { return };
+        if draft.rows.len() > 2 && (row as usize) < draft.rows.len() {
+            draft.rows.remove(row as usize);
+        }
+        self.show_split(ui, true);
+    }
+
+    pub fn split_set_account(&mut self, ui: &AppWindow, row: i32, account: i32) {
+        if let Some(line) = self
+            .split
+            .as_mut()
+            .and_then(|d| d.rows.get_mut(row as usize))
+        {
+            line.0 = account;
+        }
+        self.show_split(ui, false);
+    }
+
+    pub fn split_set_amount(&mut self, ui: &AppWindow, row: i32, amount: &str) {
+        if let Some(line) = self
+            .split
+            .as_mut()
+            .and_then(|d| d.rows.get_mut(row as usize))
+        {
+            line.1 = amount.to_owned();
+        }
+        self.show_split(ui, false);
+    }
+
+    pub fn confirm_split(&mut self, ui: &AppWindow) {
+        let Some(draft) = &self.split else { return };
+        let tx_id = draft.tx_id;
+        let intent = format!("split the payer of transaction #{tx_id}");
+        let parsed: Result<Vec<ShareInput>, ServiceError> = draft
+            .rows
+            .iter()
+            .map(|(account, amount)| {
+                let (owner_id, unit_id) = self
+                    .account_at(*account)
+                    .ok_or_else(|| invalid("Selecione a fração em todas as linhas."))?;
+                if amount.trim().is_empty() {
+                    return Err(invalid("Indique o montante em todas as linhas."));
+                }
+                Ok(ShareInput {
+                    owner_id,
+                    unit_id,
+                    amount: parse_money(amount)?,
+                })
+            })
+            .collect();
+        let shares = match parsed {
+            Ok(shares) => shares,
+            Err(error) => {
+                return self.reject(
+                    ui,
+                    "finance.transaction.split",
+                    &self.actor(),
+                    &intent,
+                    &error,
+                )
+            }
+        };
+        let count = shares.len();
+        let done = self.mutate(
+            ui,
+            "finance.transaction.split",
+            &intent,
+            "Pagamento dividido entre as frações.",
+            move |conn, actor, _| finance::identify_split(conn, actor, tx_id, &shares),
+            move |()| format!("split transaction #{tx_id} between {count} accounts"),
+        );
+        if done {
+            self.split = None;
+        }
     }
 
     // --- Statement names ----------------------------------------------------------------
@@ -976,6 +1220,16 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(on_classify, |c, ui, id, category, remember| c
         .classify(&ui, id, category, remember));
     on!(on_open_identify, |c, ui, id| c.open_identify(&ui, id));
+    on!(on_open_identify_one, |c, ui, id| c
+        .open_identify_one(&ui, id));
+    on!(on_open_split, |c, ui, id| c.open_split(&ui, id));
+    on!(on_split_add, |c, ui| c.split_add(&ui));
+    on!(on_split_remove, |c, ui, row| c.split_remove(&ui, row));
+    on!(on_split_set_account, |c, ui, row, account| c
+        .split_set_account(&ui, row, account));
+    on!(on_split_set_amount, |c, ui, row, amount| c
+        .split_set_amount(&ui, row, amount.as_str()));
+    on!(on_confirm_split, |c, ui| c.confirm_split(&ui));
     on!(on_identify, |c, ui, id, account, remember| c
         .identify(&ui, id, account, remember));
     on!(on_confirm_link_similar, |c, ui| c.confirm_link_similar(&ui));

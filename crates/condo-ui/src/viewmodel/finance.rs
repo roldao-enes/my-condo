@@ -10,7 +10,7 @@ use condo_core::locale::{collate_pt, date, money};
 use condo_core::names::MatchType;
 use condo_core::report::UNEXPECTED;
 use condo_db::budget::Budget;
-use condo_db::finance::{FinanceData, TransactionView};
+use condo_db::finance::{FinanceData, ShareView, TransactionView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -192,6 +192,93 @@ pub fn balances(data: &FinanceData, today: NaiveDate) -> Balances {
     finance_balances(&data.charges, &data.credits, today)
 }
 
+/// Who a split income came from: "Maria Silva · 1.º Esq. + 2.º Dto." for one owner of several
+/// units, otherwise each owner with their unit.
+fn split_label(shares: &[ShareView]) -> String {
+    let same_owner = shares.windows(2).all(|w| w[0].owner_id == w[1].owner_id);
+    match shares.first() {
+        Some(first) if same_owner => {
+            let units: Vec<&str> = shares.iter().map(|s| s.unit_label.as_str()).collect();
+            format!("{} · {}", first.owner_name, units.join(" + "))
+        }
+        _ => shares
+            .iter()
+            .map(|s| format!("{} · {}", s.owner_name, s.unit_label))
+            .collect::<Vec<_>>()
+            .join(" + "),
+    }
+}
+
+/// The accounts, and how much of the income to propose for each, when an income is about to be
+/// split. An income already split proposes its current shares. Otherwise, when the payer owns
+/// several units, it proposes their oldest outstanding quotas first, as the income would cover
+/// them if it were linked to each in turn; units with nothing outstanding are left at zero.
+/// Fewer than two accounts means there is nothing to propose.
+pub fn suggest_split(
+    data: &FinanceData,
+    t: &TransactionView,
+    today: NaiveDate,
+) -> Vec<((i64, i64), i64)> {
+    if t.is_split() {
+        return t
+            .shares
+            .iter()
+            .map(|s| ((s.owner_id, s.unit_id), s.amount))
+            .collect();
+    }
+    let Some(owner) = t.owner_id else {
+        return Vec::new();
+    };
+    let mine: Vec<(i64, i64)> = data
+        .accounts
+        .iter()
+        .filter(|a| a.owner_id == owner)
+        .map(|a| (a.owner_id, a.unit_id))
+        .collect();
+    if mine.len() < 2 {
+        return t.unit_id.map(|u| ((owner, u), 0)).into_iter().collect();
+    }
+    // What the accounts owe without this movement counting for anything.
+    let mut credits = data.credits.clone();
+    if let Some(unit) = t.unit_id {
+        if let Some(i) = credits
+            .iter()
+            .position(|c| c.owner_id == owner && c.unit_id == unit && c.amount == t.amount)
+        {
+            credits.remove(i);
+        }
+    }
+    let balances = finance_balances(&data.charges, &credits, today);
+    let owed = |account: (i64, i64)| {
+        balances
+            .accounts
+            .iter()
+            .find(|a| (a.owner_id, a.unit_id) == account)
+            .map_or(0, |a| a.outstanding.max(0))
+    };
+    let oldest = |account: (i64, i64)| {
+        balances
+            .charges
+            .iter()
+            .filter(|c| (c.charge.owner_id, c.charge.unit_id) == account && c.outstanding > 0)
+            .map(|c| c.charge.due_date)
+            .min()
+    };
+    let mut ordered = mine;
+    // Accounts with something to pay first, the one owed longest first.
+    ordered.sort_by_key(|&a| (oldest(a).is_none(), oldest(a)));
+    let mut left = t.amount;
+    let mut proposal: Vec<((i64, i64), i64)> = Vec::new();
+    for account in ordered {
+        let share = owed(account).min(left);
+        if share > 0 || proposal.len() < 2 {
+            proposal.push((account, share));
+            left -= share;
+        }
+    }
+    proposal
+}
+
 pub fn tx_row(t: &TransactionView) -> TxRow {
     let expense = t.amount < 0;
     TxRow {
@@ -213,13 +300,14 @@ pub fn tx_row(t: &TransactionView) -> TxRow {
             match (&t.owner_name, &t.unit_label) {
                 (Some(name), Some(unit)) => format!("{name} · {unit}"),
                 (Some(name), None) => name.clone(),
+                _ if t.is_split() => split_label(&t.shares),
                 _ => "Proprietário por identificar".to_owned(),
             }
         },
-        action: match (expense, t.owner_id) {
+        action: match (expense, t.is_identified()) {
             (true, _) => String::new(),
-            (false, Some(_)) => "Alterar pagador".to_owned(),
-            (false, None) => "Identificar pagador".to_owned(),
+            (false, true) => "Alterar pagador".to_owned(),
+            (false, false) => "Identificar pagador".to_owned(),
         },
     }
 }
@@ -322,8 +410,8 @@ pub fn page(data: &FinanceData, today: NaiveDate, filters: &Filters) -> FinanceP
         .filter(|t| filters.view != View::Expenses || t.amount < 0)
         .filter(|t| match filters.category {
             CategoryFilter::All => true,
-            CategoryFilter::Unmatched => t.amount > 0 && t.owner_id.is_none(),
-            CategoryFilter::OwnerPayment => t.amount > 0 && t.owner_id.is_some(),
+            CategoryFilter::Unmatched => t.amount > 0 && !t.is_identified(),
+            CategoryFilter::OwnerPayment => t.amount > 0 && t.is_identified(),
             CategoryFilter::Unlinked => t.amount < 0 && t.provider_id.is_none(),
             CategoryFilter::Linked => t.amount < 0 && t.provider_id.is_some(),
         })
@@ -582,7 +670,7 @@ mod tests {
     use super::*;
     use condo_core::balances::{Charge, Credit};
     use condo_core::names::{LinkName, LinkTarget};
-    use condo_db::finance::{Account, NameView};
+    use condo_db::finance::{Account, NameView, ShareView};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -608,6 +696,7 @@ mod tests {
             unit_id: None,
             owner_name: None,
             unit_label: None,
+            shares: Vec::new(),
         }
     }
 
@@ -989,5 +1078,130 @@ mod tests {
         // Nothing to charge, or nobody to charge it to.
         assert!(!budget_page(&empty, 3, false).can_emit);
         assert!(!page.can_emit);
+    }
+
+    fn owner_of_two_units() -> FinanceData {
+        let charge = |id, unit_id, label: &str, due, amount| Charge {
+            id,
+            owner_id: 1,
+            unit_id,
+            name: "Maria Silva".into(),
+            unit_label: label.into(),
+            description: "Quota".into(),
+            due_date: due,
+            amount,
+        };
+        let account = |unit_id, label: &str| Account {
+            owner_id: 1,
+            unit_id,
+            name: "Maria Silva".into(),
+            unit_label: label.into(),
+        };
+        FinanceData {
+            transactions: vec![],
+            charges: vec![
+                charge(1, 2, "2.º Dto.", d(2025, 2, 28), 8000),
+                charge(2, 1, "1.º Esq.", d(2025, 3, 31), 10000),
+            ],
+            credits: vec![],
+            accounts: vec![account(1, "1.º Esq."), account(2, "2.º Dto.")],
+            names: vec![],
+        }
+    }
+
+    fn income_for(owner: Option<i64>, unit: Option<i64>, amount: i64) -> TransactionView {
+        let mut t = tx(9, d(2025, 4, 1), "TRF Maria Silva", amount, 20000);
+        t.owner_id = owner;
+        t.unit_id = unit;
+        t
+    }
+
+    #[test]
+    fn a_split_is_proposed_from_what_each_unit_owes_oldest_quota_first() {
+        let mut data = owner_of_two_units();
+        // The 150 € is linked to one unit, so the movement is already counted for that unit; it
+        // must not count towards the proposal.
+        let income = income_for(Some(1), Some(1), 15000);
+        data.credits.push(Credit {
+            owner_id: 1,
+            unit_id: 1,
+            amount: 15000,
+        });
+        assert_eq!(
+            suggest_split(&data, &income, d(2025, 6, 15)),
+            [((1, 2), 8000), ((1, 1), 7000)]
+        );
+        // More than the units owe: the rest is left for the person to place.
+        let big = income_for(Some(1), Some(1), 25000);
+        data.credits[0].amount = 25000;
+        let proposal = suggest_split(&data, &big, d(2025, 6, 15));
+        assert_eq!(proposal, [((1, 2), 8000), ((1, 1), 10000)]);
+    }
+
+    #[test]
+    fn a_split_with_nothing_to_propose_still_offers_the_payers_other_units() {
+        let data = owner_of_two_units();
+        // Nothing is owed on either unit as of an early date? Quotas always count: so make the
+        // movement small, leaving the second unit at zero but still offered.
+        let small = income_for(Some(1), Some(1), 3000);
+        assert_eq!(
+            suggest_split(&data, &small, d(2025, 6, 15)),
+            [((1, 2), 3000), ((1, 1), 0)]
+        );
+        // An unidentified income has no payer to start from; one owner of a single unit gives
+        // only that unit.
+        assert!(suggest_split(&data, &income_for(None, None, 3000), d(2025, 6, 15)).is_empty());
+        let mut single = owner_of_two_units();
+        single.accounts.truncate(1);
+        assert_eq!(
+            suggest_split(&single, &income_for(Some(1), Some(1), 3000), d(2025, 6, 15)),
+            [((1, 1), 0)]
+        );
+    }
+
+    #[test]
+    fn a_split_income_shows_its_units_counts_as_identified_and_is_changed_by_the_same_action() {
+        let mut split = income_for(None, None, 15000);
+        let share = |unit_id, label: &str, amount| ShareView {
+            owner_id: 1,
+            unit_id,
+            owner_name: "Maria Silva".into(),
+            unit_label: label.into(),
+            amount,
+        };
+        split.shares = vec![share(1, "1.º Esq.", 10000), share(2, "2.º Dto.", 5000)];
+        let row = tx_row(&split);
+        assert_eq!(row.who, "Maria Silva · 1.º Esq. + 2.º Dto.");
+        assert_eq!(row.action, "Alterar pagador");
+        // Two different owners keep their own names.
+        split.shares[1].owner_id = 2;
+        split.shares[1].owner_name = "João".into();
+        assert_eq!(
+            tx_row(&split).who,
+            "Maria Silva · 1.º Esq. + João · 2.º Dto."
+        );
+        // Not "income without owner" in the list's filters.
+        let mut data = owner_of_two_units();
+        data.transactions = vec![split];
+        let filters = |category| Filters {
+            category,
+            ..Filters::default()
+        };
+        assert_eq!(
+            page(&data, d(2025, 6, 15), &filters(CategoryFilter::Unmatched))
+                .transactions
+                .len(),
+            0
+        );
+        assert_eq!(
+            page(
+                &data,
+                d(2025, 6, 15),
+                &filters(CategoryFilter::OwnerPayment)
+            )
+            .transactions
+            .len(),
+            1
+        );
     }
 }

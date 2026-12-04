@@ -9,7 +9,7 @@ import { Shell } from "shell.slint";
 import { FadeIn } from "components.slint";
 import { SettingsPage, RestoreDialog, ImportDialog } from "settings.slint";
 import { AnnouncementsPage, AnnouncementPage, NewAnnouncementDialog, QueueConfirmDialog } from "announcements.slint";
-import { FinancesPage, ChargeDialog, OpeningDialog, ClassifyDialog, IdentifyDialog, TagRemoveDialog, LinkSimilarDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
+import { FinancesPage, ChargeDialog, OpeningDialog, ClassifyDialog, IdentifyDialog, SplitDialog, TagRemoveDialog, LinkSimilarDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
 import { ProvidersPage, ProviderDialog, ProviderTagDialog, ProviderRemoveDialog } from "providers.slint";
 import { NotesPage, NoteDialog, NoteRemoveDialog } from "notes.slint";
 import { OverviewPage, UnitsPage, PeoplePage, UnitDialog, OnboardDialog, OffboardDialog, EditPersonDialog, DetailDialog } from "residency.slint";
@@ -176,6 +176,11 @@ export component AppWindow inherits Window {
     }
 
     if Backend.screen == "main" && Backend.dialog == "identify": IdentifyDialog {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if Backend.screen == "main" && Backend.dialog == "identify-split": SplitDialog {
         width: parent.width;
         height: parent.height;
     }

@@ -142,7 +142,7 @@ A relationship = *person + unit + role (`owner` or `resident`) + start date + op
 | **FIN-8** | **Duplicates are skipped safely.** Each row gets a fingerprint (SHA-256 of date, value date, description, amount, balance, plus its occurrence number inside the file). A row already in the database is skipped. So overlapping statements and re-imports are harmless, while two genuinely identical rows in one file are both kept. |
 | **FIN-9** | Statements may be oldest-first or newest-first. The app detects the order and normalises it. |
 | **FIN-10** | The import reports how many rows were **imported** and how many were **skipped**, and is audited. |
-| **FIN-11** | Each imported movement is checked against the saved statement names (section 3.2) and linked on the spot if exactly one name clearly fits: an expense is linked to the name's provider, and income is identified with the name's owner and unit and applied to their quotas (PAY-11). |
+| **FIN-11** | Each imported movement is checked against the saved statement names (section 3.2) and linked on the spot if exactly one name clearly fits: an expense is linked to the name's provider, and income is identified with the name's owner and unit and applied to their quotas (PAY-5). |
 
 ### 3.2 Linking movements: providers, owners and statement names
 
@@ -160,7 +160,7 @@ A **statement name** is a name in the bank statement that stands for one provide
 | **NAM-6** | **Exact** matches when the whole normalised description equals the pattern. **Contains** matches when the pattern appears as whole words inside the description (`MARINA` does not match `MARINAS`). Changing reference numbers inside the description is fine for *contains*. |
 | **NAM-7** | **Picking the winner** when several names match: exact beats contains; then the longer pattern wins. The movement is **left unlinked** instead of guessing when (a) the top two names tie on type and length, or (b) the winning *contains* name does not cover all other matching names (they point at different things). |
 | **NAM-8** | A pattern with a match type belongs to **one provider** and to **one account**. Saving a name that already exists **moves** it to the new target instead of failing; the provider screen refuses to take a name from another provider. |
-| **NAM-9** | **Saving a name re-runs linking on pending movements only**: expenses with no provider, and income not yet tied to an owner. **What a person linked or identified by hand is never overwritten.** The audit row records how many were linked. |
+| **NAM-9** | **Saving a name re-runs linking on pending movements only**: expenses with no provider, and income not yet tied to an owner. **What a person linked, identified or split by hand is never overwritten.** The audit row records how many were linked. |
 | **NAM-10** | **Deleting a name** keeps every link it made. Names are managed on the provider screen and in the *Nomes* list of Finanças, where they can be removed; owner names are created by "remember the payer". |
 | **NAM-11** | In storage, names live in `link_names`. The legacy tag table, and the tag and category columns of movements, were removed in schema 10: provider and owner-payment tags were converted into names, and expense tags that named no provider were dropped (their movements stay as they were, unlinked). |
 
@@ -179,27 +179,33 @@ A **statement name** is a name in the bank statement that stands for one provide
 | **FIN-15** | A charge needs a description (1 to 200 characters), a due date and an amount **greater than zero**. |
 | **FIN-16** | Charges are **never edited or deleted** in the app (the only exception is correcting an opening balance, FIN-20). A charge stays with the owner it was issued to, even after the unit is sold. |
 | **FIN-17** | Charges can be created one by one, or in bulk by issuing the yearly budget (section 5). |
-| **FIN-18** | **Opening balance (saldo transitado).** What an owner owed, or was owed, when the app took over the condominium (year 0 is **2026**, so the balance is that of 2025 and earlier) is recorded per account as **one charge** flagged `opening`, described "Saldo transitado de anos anteriores" and due **2025-12-31**. Same account rules as FIN-14. In the UI the administrator types a positive amount and picks **Dívida** (owes) or **Crédito** (an owner who paid ahead); the amount is never zero, at most **20,000,000.00 €**. Stored as a positive amount, flagged `opening` and, for a credit, `credit`. |
+| **FIN-18** | **Opening balance (saldo transitado).** What an owner owed, or was owed, when the app took over the condominium (year 0 is **2026**, so the balance is that of 2025 and earlier) is recorded per account as **one charge** flagged `opening`, described "Saldo transitado de anos anteriores" and due **2025-12-31**. Same account rules as FIN-14. In the UI the administrator picks **Dívida** (owes), **Crédito** (an owner who paid ahead) or **Regularizado** (nothing carried over, FIN-20). Dívida and Crédito need a positive amount, Regularizado takes none (a zero typed under Dívida or Crédito counts as Regularizado); at most **20,000,000.00 €**. Stored as a positive amount, flagged `opening` and, for a credit, `credit`. |
 | **FIN-19** | **A debt is an ordinary quota**: income covers it, it is overdue from the start, and it is covered first because it is the oldest. **A credit is not a quota** (it is left out of BAL-3 counts and totals charged); it simply adds to what covers that account's quotas, so it **offsets that account's debt only**: account outstanding and overdue are net of it, overdue never below zero, and an account in credit shows a negative outstanding. |
-| **FIN-20** | **There is at most one opening balance per account.** Setting it again **corrects it** (the one exception to FIN-16) and may turn a debt into a credit or back. Both actions are audited (`finance.opening_balance_set`, `finance.opening_balance_changed`). It is entered by hand from *Finanças > Saldo transitado*. It does **not create a year** in the year list (REP-7), and stays in every year's list until settled. |
+| **FIN-20** | **There is at most one opening balance per account.** Setting it again **corrects it** (the one exception to FIN-16) and may turn a debt into a credit or back. **Regularizado (a zero balance) is allowed and means nothing is carried over**: it removes the account's opening charge (the second exception to FIN-16), or does nothing if there is none, so the account starts clean. The actions are audited (`finance.opening_balance_set`, `finance.opening_balance_changed`, `finance.opening_balance_cleared`). It is entered by hand from *Finanças > Saldo transitado*. It does **not create a year** in the year list (REP-7), and stays in every year's list until settled. |
 
 ### 3.4 Identifying income
 
-An income is linked to the **owner and unit** it came from. Nothing is allocated to a particular quota: what an account has paid is the sum of the income linked to it, and it covers the account's quotas **oldest due date first** (section 3.5).
+An income is linked to the **owner and unit** it came from. In the usual case one transfer has one payer and is linked to **one account**; the rarer case of one transfer that pays for several units is a **split** (PAY-6 to PAY-10). Nothing is allocated to a particular quota: what an account has paid is the sum of the income linked to it, and it covers the account's quotas **oldest due date first** (section 3.5).
 
 | ID | Rule |
 |---|---|
 | **PAY-1** | **Identify** an income movement by setting its owner and unit, or clear it. Only income can be identified, and the person must be a current or past owner of that unit. With "remember" on, the bank description is saved as an exact name of that owner and unit (NAM-1). |
-| **PAY-2** | An income belongs to **one account**. Identifying it again moves what it covers to the new account. |
-| **PAY-3** | **Only identified income counts.** Income with no owner is not treated as a payment, however large; the *Movimentos* list can be filtered to show it. |
+| **PAY-2** | **By default an income belongs to one account.** Identifying it again moves what it covers to the new account, and replaces a split if it had one (PAY-8). |
+| **PAY-3** | **Only identified income counts**, linked to one account or split between several. Income with no owner is not treated as a payment, however large; the *Movimentos* list can be filtered to show it. |
 | **PAY-4** | **Income can arrive before the quotas.** It simply covers them when they exist: a credit is used by quotas issued later, and an account that has paid more than was charged shows a negative outstanding (a credit). Another account's quotas are never covered with it. |
-| **PAY-5** | **"Remember the payer"** saves the bank name as an owner's name so future imports identify the payer (NAM-9); the income is then linked on its own, and so counts towards the quotas. |
+| **PAY-5** | **"Remember the payer"** saves the bank name as an owner's name so future imports identify the payer (NAM-9); the income is then linked on its own, and so counts towards the quotas. This is never done for a split (PAY-9). |
+| **PAY-6** | **Split (the exception).** One income can be divided between **several accounts**, each with the amount it paid, when one transfer pays for more than one unit. It is done by hand, from *Identificar pagador* > *Dividir entre várias frações*; the usual dialog does not change and the split is only offered as a quiet extra. Only income can be split. |
+| **PAY-7** | **The parts must be exact.** A split has **at least two** parts for **different accounts** (owner and unit), each **greater than zero**, and they add up to **exactly** the transfer: nothing is left unidentified and no cents drift, so a partial split is refused. Each part follows the same account rule as PAY-1 (the person is, or was, the owner of that unit); the parts may belong to different owners. |
+| **PAY-8** | **One way at a time.** A movement is linked to one account **or** split, never both. Splitting replaces a single link, and identifying it again (one account, or none) removes the split. Splitting again **replaces** the parts. Each change is audited (`finance.income_split`, and `finance.owner_identified` records that a split was replaced). |
+| **PAY-9** | **A split is never remembered or automatic.** It does not save the bank name (PAY-5), and saved names never relink a split movement (NAM-9). A later transfer from the same payer is split by hand again. |
+| **PAY-10** | **Each part pays only its own account.** A part covers that account's quotas oldest first and nothing else (PAY-4). A part larger than its unit owes is that unit's credit; it is not moved to another unit. The balances, the reports and the *Saldos por proprietário* table see each part as income of its own account. |
+| **PAY-11** | **Helping the person split.** The dialog starts from the current parts, or, for a payer who owns several units, proposes their oldest outstanding quotas first (each unit capped at what it owes, ignoring this movement); a new line proposes what is still to share out. The dialog says what is left (*Falta atribuir*), what is over (*Excede*) or *Soma certa*, and a saved split lists the units in the movement (for example `Maria Silva · 1.º Esq. + 2.º Dto.`). |
 
 ### 3.5 Balances and debt
 
 | ID | Rule |
 |---|---|
-| **BAL-1** | An account's **credit** is the sum of the income linked to it, plus any opening credit. It covers the account's quotas **oldest due date first** (ties by creation order). For each charge: `paid` = what covered it, `outstanding` = `amount − paid`. Nothing is stored per quota: it is recomputed from the income and the charges. |
+| **BAL-1** | An account's **credit** is the sum of the income linked to it (the parts of split income included, PAY-10), plus any opening credit. It covers the account's quotas **oldest due date first** (ties by creation order). For each charge: `paid` = what covered it, `outstanding` = `amount − paid`. Nothing is stored per quota: it is recomputed from the income and the charges. |
 | **BAL-2** | A charge is **overdue** when its due date is **strictly before today**. A charge due today is not overdue yet. Its overdue amount equals its outstanding amount, otherwise 0. Because the oldest quotas are covered first, income pays off overdue debt before anything else. |
 | **BAL-3** | Debt is summed **per account** (owner + unit). The account shows: number of quotas, quotas paid **in full**, total charged (any year), paid, outstanding (negative when credit exceeds what was charged) and overdue. A **partly paid quota does not count as paid**. |
 | **BAL-4** | **Progress** = paid ÷ charged, between 0 and 100%. It is *not applicable* if nothing was ever charged. |
@@ -209,7 +215,7 @@ An income is linked to the **owner and unit** it came from. Nothing is allocated
 | ID | Rule |
 |---|---|
 | **REP-1** | The **financial summary** (also copyable to the clipboard for Word) uses movements up to *as-of* date and **all** registered charges, including future ones. It has four tables: *Resumo financeiro*, *Despesas por fornecedor*, *Despesas por nome*, *Saldos por proprietário*. |
-| **REP-2** | The **summary figures** are: last statement balance; income; expenses; net result; income from owners (identified income); income with no owner (`income − income from owners`); quotas registered; quotas outstanding; overdue debt; outstanding but not yet due. |
+| **REP-2** | The **summary figures** are: last statement balance; income; expenses; net result; income from owners (identified income, split income included); income with no owner (`income − income from owners`); quotas registered; quotas outstanding; overdue debt; outstanding but not yet due. |
 | **REP-3** | The **bank balance** is the balance on the latest movement (latest date; ties broken by the latest import). It can come from before the report period. |
 | **REP-4** | **Expenses by provider** total each provider's expenses in Portuguese order, with unexpected expenses (no provider) last under "Imprevista". **Expenses by name** group by the bank description and show their provider; they sort in Portuguese order. |
 | **REP-5** | The **annual report** covers one calendar year: movements dated in that year (and not after today), and **charges due in that year**. Income counts whatever year the bank movement is from, covering the oldest quotas first, so a quota paid in advance last December is not shown as owed. The report is saved as a standalone HTML page. |
@@ -218,7 +224,7 @@ An income is linked to the **owner and unit** it came from. Nothing is allocated
 
 > The finance features are a management aid. They are **not** a certified accounting or statutory-notice system.
 
-**Where it lives:** `condo-core/src/statement.rs`, `names.rs`, `balances.rs`, `report.rs`; `condo-db/src/finance.rs`; `condo-db/migrations/0001_initial.sql`.
+**Where it lives:** `condo-core/src/statement.rs`, `names.rs`, `balances.rs`, `report.rs`; `condo-db/src/finance.rs` (`identify`, `identify_split`); `condo-db/migrations/0001_initial.sql`, `0012_income_shares.sql`; `condo-ui/src/controller/finance.rs` and `viewmodel/finance.rs` (`suggest_split`), `condo-ui/ui/finances.slint` (`SplitDialog`).
 
 ---
 
@@ -333,7 +339,7 @@ the year selector never hides them.
 | **SAFE-1** | **Backup** writes a consistent snapshot of the database (even while the app runs), through a temporary file renamed into place, so a half-written backup never replaces a good one. |
 | **SAFE-2** | **Restore** first checks that the backup is a healthy database this version can use. It then saves the current database as `before-restore-<time>.db`, so **a restore can itself be undone**. If anything fails before the final step, the current database is untouched. |
 | **SAFE-3** | **Schema upgrades are safe.** Before upgrading the database, the app takes a verified snapshot in the `backups` folder, and keeps the **5 newest**. A database from a **newer** app version is refused. |
-| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, providers, notes, statement names) and **one file per year** (`condo-<year>.json`: movements, charges, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
+| **SAFE-4** | **JSON export** writes one base file (`condo-base.json`: users, settings, units, people, relationships, providers, notes, statement names) and **one file per year** (`condo-<year>.json`: movements, the shares of split income, charges, announcements with their jobs and attempts, audit events). It is read in one transaction, so the files agree with each other. Row ids are kept. |
 | **SAFE-5** | A row belongs to a year by: movement by date; charge by due date; announcements, email jobs and audit events by creation time. |
 | **SAFE-6** | **JSON import replaces everything.** The files are first loaded into a scratch database with the real constraints. A safety copy `before-import-<time>.db` is then saved, and the data is swapped in **one transaction**. On any error, nothing changes. |
 | **SAFE-7** | An import must have **exactly one base file and no repeated year**. Older format files are upgraded on read: allocated payments become links from the income to the account they paid most. |
@@ -359,6 +365,7 @@ For a quick answer, here are the questions people ask most.
 | Can I delete a person, unit or charge? | No. Ending a relationship keeps the history. | GEN-5, FIN-16 |
 | Is a charge due today overdue? | No. Only when the due date is before today. | BAL-2 |
 | Does income with no owner count as paid? | No. Only income linked to an owner counts. | PAY-3 |
+| One transfer pays for two of my units: how do I record it? | Split it between the two units (the amounts must add up to the transfer); each unit's part only pays that unit's quotas. | PAY-6 to PAY-10 |
 | Can a payment exceed what is owed? | Yes: the rest is the owner's credit, used by quotas issued later. | PAY-4 |
 | Is a half-paid quota "paid"? | No. It counts only when settled in full. | BAL-3 |
 | What if I import the same statement twice? | Duplicates are skipped. | FIN-8 |

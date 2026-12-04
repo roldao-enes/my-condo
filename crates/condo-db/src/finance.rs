@@ -188,9 +188,31 @@ pub struct TransactionView {
     pub unit_id: Option<i64>,
     pub owner_name: Option<String>,
     pub unit_label: Option<String>,
+    /// The accounts a split income came from, with what each paid. Empty for every other
+    /// movement: an income linked to one account has its owner and unit above instead.
+    pub shares: Vec<ShareView>,
+}
+
+/// What one account paid of a split income.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareView {
+    pub owner_id: i64,
+    pub unit_id: i64,
+    pub owner_name: String,
+    pub unit_label: String,
+    pub amount: i64,
 }
 
 impl TransactionView {
+    /// An income is identified when it is linked to one account or split between several.
+    pub fn is_identified(&self) -> bool {
+        self.owner_id.is_some() || !self.shares.is_empty()
+    }
+
+    pub fn is_split(&self) -> bool {
+        !self.shares.is_empty()
+    }
+
     /// The shape the financial report works with.
     pub fn to_bank_transaction(&self) -> BankTransaction {
         BankTransaction {
@@ -202,6 +224,11 @@ impl TransactionView {
             balance: self.balance,
             provider_name: self.provider_name.clone(),
             account: self.owner_id.zip(self.unit_id),
+            shares: self
+                .shares
+                .iter()
+                .map(|s| (s.owner_id, s.unit_id, s.amount))
+                .collect(),
         }
     }
 }
@@ -277,9 +304,13 @@ pub fn ledger(conn: &Connection) -> rusqlite::Result<(Vec<Charge>, Vec<Credit>)>
 
     let credits = conn
         .prepare(
-            "SELECT owner_id, unit_id, amount FROM finance_transactions
-              WHERE amount > 0 AND owner_id IS NOT NULL AND unit_id IS NOT NULL
-              ORDER BY date, id",
+            "SELECT owner_id, unit_id, amount, date, id FROM (
+               SELECT owner_id, unit_id, amount, date, id FROM finance_transactions
+                WHERE amount > 0 AND owner_id IS NOT NULL AND unit_id IS NOT NULL
+               UNION ALL
+               SELECT s.owner_id, s.unit_id, s.amount, t.date, t.id
+                 FROM finance_income_shares s JOIN finance_transactions t ON t.id = s.transaction_id)
+              ORDER BY date, id, owner_id, unit_id",
         )?
         .query_map([], |row| {
             Ok(Credit {
@@ -318,9 +349,40 @@ pub fn list(conn: &Connection) -> rusqlite::Result<FinanceData> {
                 unit_id: row.get(9)?,
                 owner_name: row.get(10)?,
                 unit_label: row.get(11)?,
+                shares: Vec::new(),
             })
         })?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut transactions = transactions;
+    let mut shares: std::collections::HashMap<i64, Vec<ShareView>> =
+        std::collections::HashMap::new();
+    for (transaction_id, share) in conn
+        .prepare(
+            "SELECT s.transaction_id, s.owner_id, s.unit_id, r.name, u.label, s.amount
+               FROM finance_income_shares s
+               JOIN people r ON r.id = s.owner_id
+               JOIN units u ON u.id = s.unit_id
+              ORDER BY s.transaction_id, s.id",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                ShareView {
+                    owner_id: row.get(1)?,
+                    unit_id: row.get(2)?,
+                    owner_name: row.get(3)?,
+                    unit_label: row.get(4)?,
+                    amount: row.get(5)?,
+                },
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    {
+        shares.entry(transaction_id).or_default().push(share);
+    }
+    for t in &mut transactions {
+        t.shares = shares.remove(&t.id).unwrap_or_default();
+    }
 
     let (charges, credits) = ledger(conn)?;
 
@@ -427,7 +489,10 @@ fn relink(tx: &Transaction) -> rusqlite::Result<usize> {
     let pending: Vec<(i64, String, i64)> = tx
         .prepare(
             "SELECT id, description, amount FROM finance_transactions
-              WHERE (amount < 0 AND provider_id IS NULL) OR (amount > 0 AND owner_id IS NULL)",
+              WHERE (amount < 0 AND provider_id IS NULL)
+                 OR (amount > 0 AND owner_id IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM finance_income_shares s
+                                      WHERE s.transaction_id = finance_transactions.id))",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
@@ -804,17 +869,19 @@ pub fn create_charge(
 /// is held as a positive amount with `credit = 1` and adds to what covers the account's quotas.
 ///
 /// There is one per account. Setting it again changes the amount (and may turn a debt into a
-/// credit or back). Returns the charge id.
+/// credit or back). **Zero is allowed**: the account carries nothing over, so an existing opening
+/// charge is removed (audited as cleared) and, with none, nothing is written. Returns the charge
+/// id, or `None` for a zero balance.
 pub fn set_opening_balance(
     conn: &mut Connection,
     actor_id: i64,
     owner_id: i64,
     unit_id: i64,
     amount: i64,
-) -> ServiceResult<i64> {
-    if amount == 0 || amount.abs() > MAX_OPENING_BALANCE {
+) -> ServiceResult<Option<i64>> {
+    if amount.abs() > MAX_OPENING_BALANCE {
         return Err(ServiceError::InvalidInput(
-            "Indique um saldo transitado diferente de zero, até 20.000.000,00 € (negativo se o proprietário tem crédito)."
+            "Indique um saldo transitado até 20.000.000,00 € (negativo se o proprietário tem crédito)."
                 .into(),
         ));
     }
@@ -832,6 +899,24 @@ pub fn set_opening_balance(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
+    if amount == 0 {
+        if let Some((id, previous, previous_credit)) = existing {
+            tx.execute("DELETE FROM finance_charges WHERE id = ?1", [id])?;
+            audit_events::record(
+                &tx,
+                actor_id,
+                "finance.opening_balance_cleared",
+                "charge",
+                id,
+                Some(&json!({
+                    "ownerId": owner_id, "unitId": unit_id,
+                    "previousAmount": if previous_credit == 1 { -previous } else { previous },
+                })),
+            )?;
+        }
+        tx.commit()?;
+        return Ok(None);
+    }
     let charge_id = match existing {
         Some((id, previous, previous_credit)) => {
             tx.execute(
@@ -880,7 +965,7 @@ pub fn set_opening_balance(
         }
     };
     tx.commit()?;
-    Ok(charge_id)
+    Ok(Some(charge_id))
 }
 
 /// Sets (or, with `None`/`None`, clears) which owner and unit an income movement came from.
@@ -919,6 +1004,11 @@ pub fn identify(
         )?),
         _ => None,
     };
+    // Linking to one account (or to none) replaces any split the movement had.
+    let was_split = tx.execute(
+        "DELETE FROM finance_income_shares WHERE transaction_id = ?1",
+        [transaction_id],
+    )? > 0;
     tx.execute(
         "UPDATE finance_transactions SET owner_id = ?1, unit_id = ?2 WHERE id = ?3",
         params![owner_id, unit_id, transaction_id],
@@ -929,7 +1019,96 @@ pub fn identify(
         "finance.owner_identified",
         "transaction",
         transaction_id,
-        Some(&json!({ "ownerId": owner_id, "unitId": unit_id, "nameId": name_id })),
+        Some(&json!({
+            "ownerId": owner_id, "unitId": unit_id, "nameId": name_id, "wasSplit": was_split,
+        })),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// One account's part of a split income, in cents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShareInput {
+    pub owner_id: i64,
+    pub unit_id: i64,
+    pub amount: i64,
+}
+
+/// Splits an income between several accounts (one transfer that pays for more than one unit).
+/// Replaces whatever the movement was linked to. The shares must be for at least two different
+/// accounts, each a positive amount, each person an owner (now or before) of the unit, and add
+/// up to the movement exactly. The payer's name is not remembered: a split is always done by hand.
+pub fn identify_split(
+    conn: &mut Connection,
+    actor_id: i64,
+    transaction_id: i64,
+    shares: &[ShareInput],
+) -> ServiceResult<()> {
+    let tx = write_tx(conn)?;
+    let amount: Option<i64> = tx
+        .query_row(
+            "SELECT amount FROM finance_transactions WHERE id = ?1 AND amount > 0",
+            [transaction_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(amount) = amount else {
+        return Err(ServiceError::NotFound("Entrada não encontrada.".into()));
+    };
+    if shares.len() < 2 {
+        return Err(ServiceError::InvalidInput(
+            "Para dividir, indique pelo menos duas frações.".into(),
+        ));
+    }
+    if shares.iter().any(|s| s.amount <= 0) {
+        return Err(ServiceError::InvalidInput(
+            "Cada parte tem de ter um montante superior a zero.".into(),
+        ));
+    }
+    let mut accounts: Vec<(i64, i64)> = shares.iter().map(|s| (s.owner_id, s.unit_id)).collect();
+    accounts.sort_unstable();
+    if accounts.windows(2).any(|w| w[0] == w[1]) {
+        return Err(ServiceError::InvalidInput(
+            "Cada proprietário e fração só pode aparecer uma vez.".into(),
+        ));
+    }
+    let total: i64 = shares.iter().map(|s| s.amount).sum();
+    if total != amount {
+        return Err(ServiceError::InvalidInput(
+            "As partes têm de somar exatamente o valor da transferência.".into(),
+        ));
+    }
+    for share in shares {
+        validate_account(&tx, Some(share.owner_id), Some(share.unit_id))?;
+    }
+    tx.execute(
+        "DELETE FROM finance_income_shares WHERE transaction_id = ?1",
+        [transaction_id],
+    )?;
+    tx.execute(
+        "UPDATE finance_transactions SET owner_id = NULL, unit_id = NULL WHERE id = ?1",
+        [transaction_id],
+    )?;
+    for share in shares {
+        tx.execute(
+            "INSERT INTO finance_income_shares (transaction_id, owner_id, unit_id, amount)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![transaction_id, share.owner_id, share.unit_id, share.amount],
+        )?;
+    }
+    audit_events::record(
+        &tx,
+        actor_id,
+        "finance.income_split",
+        "transaction",
+        transaction_id,
+        Some(&json!({
+            "shares": shares
+                .iter()
+                .map(|s| json!({ "ownerId": s.owner_id, "unitId": s.unit_id, "amount": s.amount }))
+                .collect::<Vec<_>>(),
+        })),
     )?;
     tx.commit()?;
     Ok(())

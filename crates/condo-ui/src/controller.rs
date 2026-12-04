@@ -65,6 +65,8 @@ pub struct Controller {
     finance: Option<FinanceData>,
     /// (owner, unit) behind picker rows 1.. (row 0 is the prompt).
     accounts: Vec<(i64, i64)>,
+    /// The income being split between units, while its dialog is open.
+    split: Option<finance::SplitDraft>,
     /// Provider ids behind the rows of the budget line dialog (row 0 is "no provider").
     budget_providers: Vec<Option<i64>>,
     /// The providers behind the picker rows of the expense and tag dialogs (row 0 is none).
@@ -206,6 +208,7 @@ impl Controller {
             fin: Default::default(),
             finance: None,
             accounts: vec![],
+            split: None,
             budget_providers: vec![],
             link_providers: vec![None],
             pending_similar: None,

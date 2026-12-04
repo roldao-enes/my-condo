@@ -250,6 +250,21 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(h.dialog(), "", "{}", h.error());
     let account = h.backend().get_fin_accounts().row_data(0).unwrap();
     assert_eq!(account.outstanding.as_str(), money(-5000));
+    // "Regularizado" (or a typed zero) carries nothing over: the credit is removed again.
+    h.click("Saldo transitado");
+    h.backend().invoke_set_opening_balance(1, 0, "".into());
+    assert!(!h.error().is_empty(), "debt and credit need an amount");
+    h.backend().invoke_set_opening_balance(1, 2, "5,00".into());
+    assert!(!h.error().is_empty(), "settled takes no amount");
+    h.backend().invoke_set_opening_balance(1, 2, "".into());
+    assert_eq!(h.dialog(), "", "{}", h.error());
+    assert_eq!(h.notice(), "Saldo transitado regularizado: nada transita.");
+    let account = h.backend().get_fin_accounts().row_data(0).unwrap();
+    assert_eq!(account.outstanding.as_str(), money(0));
+    // Settled again, or a typed zero, on an account with nothing carried over is harmless.
+    h.click("Saldo transitado");
+    h.backend().invoke_set_opening_balance(1, 0, "0,00".into());
+    assert_eq!(h.dialog(), "", "{}", h.error());
 
     // --- Names: the remembered provider name and payer name are there; one can be removed.
     h.click("Nomes");
