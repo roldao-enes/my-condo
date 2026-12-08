@@ -5,24 +5,42 @@ use std::rc::Rc;
 
 use condo_app::audit::quote;
 use condo_audit::AuditFailure;
+use condo_core::ata::{
+    ata_document, ata_finance, ata_texts, AtaBudget, AtaBudgetLine, AtaFinance, AtaInput, AtaTexts,
+    AtaUnit, Convocation, DEFAULT_INSTALMENTS, TEXT_KEYS,
+};
 use condo_core::locale::{amount_input, date, money, parse_input_date};
 use condo_core::occupancy::UnitRole;
 use condo_core::report::{annual_report, financial_report, report_clipboard, report_document};
 use condo_core::statement::{decode_statement, parse_money};
+use condo_core::templates::unfilled_placeholders;
+use condo_db::ata_settings::{self, Identity, Meeting};
 use condo_db::budget::{self, Emission, LineInput};
 use condo_db::finance::{self, NewCharge, ShareInput};
 use condo_db::providers;
+use condo_db::users;
 use condo_db::ServiceError;
 use slint::ComponentHandle;
 
 use super::{friendly, model, strings, Controller};
 use crate::viewmodel::finance as fin;
 use crate::{
-    AccountRow, AppWindow, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow, ReportSection,
-    SplitRow, StatCard, TagRow, TxRow,
+    AccountRow, AppWindow, AtaDraft, Backend, BreakdownRow, BudgetDraft, BudgetRow, ChargeRow,
+    ReportSection, SplitRow, StatCard, TagRow, TxRow,
 };
 
 /// Largest statement accepted, as in the web app.
+/// What storing the minutes' draft produced.
+struct StoredAta {
+    input: AtaInput,
+    books: AtaFinance,
+    texts: AtaTexts,
+    identity: Identity,
+    meeting: Meeting,
+    /// The paragraphs as the books write them now.
+    generated: Vec<String>,
+}
+
 /// An income being split between units: the transfer, and the lines typed so far (the account
 /// picked, as a picker index with 0 for none, and the amount as typed).
 pub(super) struct SplitDraft {
@@ -1161,6 +1179,444 @@ impl Controller {
         }
     }
 
+    /// One line per unit with an owner: `A - Diogo Almeida`, to start the attendance list from.
+    fn ata_attendance(&self) -> String {
+        self.ata_units()
+            .into_iter()
+            .map(|u| format!("{} - {}", u.label, u.owner))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The units that share the budget, each with the owner who answers for it.
+    fn ata_units(&self) -> Vec<AtaUnit> {
+        self.directory
+            .units
+            .iter()
+            .filter_map(|unit| {
+                let owner = self.directory.relationships.iter().find(|r| {
+                    r.unit_id == unit.id && r.role == UnitRole::Owner && r.end_date.is_none()
+                })?;
+                Some(AtaUnit {
+                    label: unit.label.clone(),
+                    owner: owner.name.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Every figure of the year shown that the ata needs, from the books last read.
+    fn ata_books(&self) -> Option<AtaFinance> {
+        let year = self.year();
+        let data = self.finance.as_ref()?;
+        let (accounts, next) = (
+            budget::get(&self.conn, year).ok()?,
+            budget::get(&self.conn, year + 1).ok()?,
+        );
+        let to_budget = |b: &budget::Budget| AtaBudget {
+            lines: b
+                .lines
+                .iter()
+                .map(|l| AtaBudgetLine {
+                    label: l.label.clone(),
+                    provider_name: l.provider_name.clone(),
+                    amount: l.amount,
+                })
+                .collect(),
+            fund: b.fund,
+        };
+        let transactions: Vec<_> = data
+            .transactions
+            .iter()
+            .map(|t| t.to_bank_transaction())
+            .collect();
+        Some(ata_finance(
+            &transactions,
+            &data.charges,
+            &to_budget(&accounts),
+            &to_budget(&next),
+            &self.ata_units(),
+            year,
+            DEFAULT_INSTALMENTS,
+        ))
+    }
+
+    fn ata_input(&self, identity: &Identity, meeting: &Meeting) -> AtaInput {
+        AtaInput {
+            year: self.year(),
+            condominium: identity.condominium.clone(),
+            address: identity.address.clone(),
+            nipc: identity.nipc.clone(),
+            administrator: identity.administrator.clone(),
+            administrator_nif: identity.administrator_nif.clone(),
+            cosigner: identity.cosigner.clone(),
+            cosigner_nif: identity.cosigner_nif.clone(),
+            meeting_date: parse_input_date(&meeting.date),
+            meeting_time: meeting.time.clone(),
+            location: meeting.location.clone(),
+            convocation: if meeting.convocation == 1 {
+                Convocation::Second
+            } else {
+                Convocation::First
+            },
+            quorum: meeting.quorum.clone(),
+            attendance: meeting.attendance.clone(),
+        }
+    }
+
+    fn ata_forms(draft: &AtaDraft) -> (Identity, Meeting) {
+        (
+            Identity {
+                condominium: draft.condominium.trim().to_owned(),
+                address: draft.address.trim().to_owned(),
+                nipc: draft.nipc.trim().to_owned(),
+                administrator: draft.administrator.trim().to_owned(),
+                administrator_nif: draft.administrator_nif.trim().to_owned(),
+                cosigner: draft.cosigner.trim().to_owned(),
+                cosigner_nif: draft.cosigner_nif.trim().to_owned(),
+            },
+            Meeting {
+                date: draft.meeting_date.trim().to_owned(),
+                time: draft.meeting_time.trim().to_owned(),
+                location: draft.location.trim().to_owned(),
+                convocation: u8::from(draft.convocation == 1),
+                quorum: draft.quorum.trim().to_owned(),
+                attendance: draft.attendance.trim().to_owned(),
+            },
+        )
+    }
+
+    fn ata_draft(identity: Identity, meeting: Meeting, texts: &AtaTexts) -> AtaDraft {
+        let [opening, presidency, quorum, accounts, administration, budget, other] =
+            texts.as_array().map(|t| t.to_owned().into());
+        AtaDraft {
+            condominium: identity.condominium.into(),
+            address: identity.address.into(),
+            nipc: identity.nipc.into(),
+            administrator: identity.administrator.into(),
+            administrator_nif: identity.administrator_nif.into(),
+            cosigner: identity.cosigner.into(),
+            cosigner_nif: identity.cosigner_nif.into(),
+            meeting_date: meeting.date.into(),
+            meeting_time: meeting.time.into(),
+            location: meeting.location.into(),
+            convocation: i32::from(meeting.convocation),
+            quorum: meeting.quorum.into(),
+            attendance: meeting.attendance.into(),
+            text_opening: opening,
+            text_presidency: presidency,
+            text_quorum: quorum,
+            text_accounts: accounts,
+            text_administration: administration,
+            text_budget: budget,
+            text_other: other,
+        }
+    }
+
+    /// Shows `draft` on the page and makes it reload its fields.
+    fn show_ata_draft(&self, ui: &AppWindow, draft: AtaDraft) {
+        let backend = ui.global::<Backend>();
+        backend.set_ata_draft(draft);
+        backend.set_ata_revision(backend.get_ata_revision() + 1);
+    }
+
+    /// Reads the saved draft of the year shown: the form, and each paragraph as the person
+    /// rewrote it or, if they did not, as the books say it should read.
+    pub(super) fn load_ata(&mut self, ui: &AppWindow) {
+        let year = self.year();
+        let (Ok(mut identity), Ok(mut meeting), Ok(rewritten), Some(books)) = (
+            ata_settings::load_identity(&self.conn),
+            ata_settings::load_meeting(&self.conn, year),
+            ata_settings::load_texts(&self.conn, year, &TEXT_KEYS),
+            self.ata_books(),
+        ) else {
+            return self.notice(ui, "error", super::UNEXPECTED);
+        };
+        if meeting.attendance.is_empty() {
+            meeting.attendance = self.ata_attendance();
+        }
+        // Whoever is signed in is the likeliest administrator, until they say otherwise.
+        if identity.administrator.is_empty() {
+            identity.administrator = self
+                .session
+                .as_ref()
+                .and_then(|s| users::find_by_email(&self.conn, &s.email).ok().flatten())
+                .and_then(|user| user.full_name)
+                .unwrap_or_default();
+        }
+        let generated = ata_texts(&self.ata_input(&identity, &meeting), &books);
+        let shown = TEXT_KEYS
+            .iter()
+            .zip(generated.as_array())
+            .map(|(key, made)| {
+                rewritten
+                    .get(*key)
+                    .cloned()
+                    .unwrap_or_else(|| made.to_owned())
+            })
+            .collect::<Vec<_>>();
+        self.ata_baseline = generated.as_array().map(str::to_owned).to_vec();
+        self.ata_year = Some(year);
+        self.ata_stashed = None;
+        let texts = AtaTexts::from_array(shown.try_into().expect("seven paragraphs"));
+        self.show_ata_draft(ui, Self::ata_draft(identity, meeting, &texts));
+    }
+
+    /// Shows the Ata page; it reads the saved draft only if its form holds none for this year.
+    pub fn open_ata(&mut self, ui: &AppWindow) {
+        self.show_page(ui, "ata");
+    }
+
+    /// One paragraph as the books and the form, as typed now, would have it written.
+    pub fn ata_text(&self, index: i32, draft: &AtaDraft) -> String {
+        let (identity, meeting) = Self::ata_forms(draft);
+        let Some(books) = self.ata_books() else {
+            return String::new();
+        };
+        let texts = ata_texts(&self.ata_input(&identity, &meeting), &books);
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| texts.as_array().get(i).map(|t| (*t).to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Writes the form and the rewritten paragraphs of the year shown, and says what the ata is
+    /// made of. A paragraph is kept as written only if it differs both from what the books said
+    /// when the page was loaded (so it was not just left alone) and from what they say now (so it
+    /// was not just reset); any other paragraph follows the data.
+    fn store_ata(&self, draft: &AtaDraft) -> Result<StoredAta, ServiceError> {
+        let year = self.year();
+        let books = self
+            .ata_books()
+            .ok_or_else(|| ServiceError::Rejected(super::UNEXPECTED.into()))?;
+        let (identity, meeting) = Self::ata_forms(draft);
+        let input = self.ata_input(&identity, &meeting);
+        let generated = ata_texts(&input, &books);
+        let typed_texts = [
+            &draft.text_opening,
+            &draft.text_presidency,
+            &draft.text_quorum,
+            &draft.text_accounts,
+            &draft.text_administration,
+            &draft.text_budget,
+            &draft.text_other,
+        ];
+        let kept: Vec<Option<String>> = typed_texts
+            .iter()
+            .zip(generated.as_array())
+            .enumerate()
+            .map(|(i, (typed, made))| {
+                let typed = typed.trim();
+                let before = self.ata_baseline.get(i).map(|t| t.trim());
+                (!typed.is_empty() && Some(typed) != before && typed != made.trim())
+                    .then(|| typed.to_owned())
+            })
+            .collect();
+
+        ata_settings::save_identity(&self.conn, &identity)?;
+        ata_settings::save_meeting(&self.conn, year, &meeting)?;
+        let rows: Vec<(&str, Option<&str>)> = TEXT_KEYS
+            .iter()
+            .zip(&kept)
+            .map(|(key, text)| (*key, text.as_deref()))
+            .collect();
+        ata_settings::save_texts(&self.conn, year, &rows)?;
+
+        let texts = AtaTexts::from_array(
+            kept.into_iter()
+                .zip(generated.as_array())
+                .map(|(rewritten, made)| rewritten.unwrap_or_else(|| made.to_owned()))
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("seven paragraphs"),
+        );
+        Ok(StoredAta {
+            input,
+            books,
+            texts,
+            identity,
+            meeting,
+            generated: generated.as_array().map(str::to_owned).to_vec(),
+        })
+    }
+
+    /// Quietly keeps what is typed on the page, so closing the app or signing out loses nothing.
+    /// `revision` is the one the page last filled its fields from: a page that has not caught up
+    /// with the draft just loaded must not overwrite it with what it held before.
+    pub fn stash_ata(&mut self, ui: &AppWindow, draft: &AtaDraft, revision: i32) {
+        if self.session.is_none()
+            || self.ata_year != Some(self.year())
+            || revision != ui.global::<Backend>().get_ata_revision()
+        {
+            return;
+        }
+        let fingerprint = format!("{:?}", Self::ata_forms(draft))
+            + &[
+                &draft.text_opening,
+                &draft.text_presidency,
+                &draft.text_quorum,
+                &draft.text_accounts,
+                &draft.text_administration,
+                &draft.text_budget,
+                &draft.text_other,
+            ]
+            .map(|t| t.as_str())
+            .join("\u{1}");
+        if self.ata_stashed.as_deref() == Some(fingerprint.as_str()) {
+            return;
+        }
+        if self.store_ata(draft).is_ok() {
+            self.ata_stashed = Some(fingerprint);
+        }
+    }
+
+    /// Saves the form and the rewritten paragraphs of the year shown, then reloads the page so
+    /// the paragraphs that were not rewritten follow the form. Returns what the ata is made of.
+    fn persist_ata(
+        &mut self,
+        ui: &AppWindow,
+        draft: &AtaDraft,
+    ) -> Option<(AtaInput, AtaFinance, AtaTexts)> {
+        let year = self.year();
+        let actor = self.actor();
+        let intent = format!("save the {year} assembly minutes draft");
+        let typed = draft.meeting_date.trim();
+        if !typed.is_empty() && parse_input_date(typed).is_none() {
+            let error =
+                ServiceError::InvalidInput("Indique a data da assembleia como dd/mm/aaaa.".into());
+            self.reject(ui, "finance.ata.save", &actor, &intent, &error);
+            self.notice(ui, "error", "Indique a data da assembleia como dd/mm/aaaa.");
+            return None;
+        }
+        let stored = match self.store_ata(draft) {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.reject(ui, "finance.ata.save", &actor, &intent, &error);
+                self.notice(ui, "error", &friendly(&error));
+                return None;
+            }
+        };
+        self.ata_baseline = stored.generated;
+        self.ata_stashed = None;
+        self.show_ata_draft(
+            ui,
+            Self::ata_draft(stored.identity, stored.meeting, &stored.texts),
+        );
+        Some((stored.input, stored.books, stored.texts))
+    }
+
+    pub fn save_ata(&mut self, ui: &AppWindow, draft: &AtaDraft) {
+        let year = self.year();
+        if self.persist_ata(ui, draft).is_some() {
+            self.trail.succeeded(
+                "finance.ata.save",
+                &self.actor(),
+                &format!("saved the {year} assembly minutes draft"),
+                None,
+            );
+            self.notice(ui, "success", "Rascunho guardado.");
+        }
+    }
+
+    fn missing_fields(html: &str) -> String {
+        match unfilled_placeholders(html).len() {
+            0 => String::new(),
+            1 => " Falta preencher 1 campo.".to_owned(),
+            n => format!(" Faltam preencher {n} campos."),
+        }
+    }
+
+    /// Saves the draft, then the ata of the year shown as a standalone HTML page, with what
+    /// the books cannot know left as `[PLACEHOLDERS]`.
+    pub fn export_ata(&mut self, ui: &AppWindow, draft: &AtaDraft) {
+        let year = self.year();
+        let Some((input, books, texts)) = self.persist_ata(ui, draft) else {
+            return;
+        };
+        let html = ata_document(&input, &books, &texts, self.today());
+        let Some(destination) = self
+            .dialogs
+            .save_report(&format!("ata-assembleia-{year}.html"))
+        else {
+            return self.notice(ui, "success", "Rascunho guardado.");
+        };
+        let actor = self.actor();
+        let where_to = quote(&destination.display().to_string(), 300);
+        let todo = Self::missing_fields(&html);
+        match std::fs::write(&destination, html) {
+            Ok(()) => {
+                self.trail.succeeded(
+                    "finance.ata.export",
+                    &actor,
+                    &format!("saved the {year} assembly minutes to {where_to}"),
+                    None,
+                );
+                self.notice(ui, "success", &format!("Ata de {year} guardada.{todo}"));
+            }
+            Err(error) => {
+                self.trail.failed(
+                    "finance.ata.export",
+                    &actor,
+                    &format!("save the {year} assembly minutes to {where_to}"),
+                    AuditFailure {
+                        kind: "write_failed".to_owned(),
+                        reason: error.to_string(),
+                        status: None,
+                    },
+                    None,
+                );
+                self.notice(
+                    ui,
+                    "error",
+                    "Não foi possível guardar a ata. Verifique a pasta escolhida e tente novamente.",
+                );
+            }
+        }
+    }
+
+    /// Saves the draft and opens the ata in the browser, whose print dialog makes the PDF.
+    pub fn print_ata(&mut self, ui: &AppWindow, draft: &AtaDraft) {
+        let year = self.year();
+        let Some((input, books, texts)) = self.persist_ata(ui, draft) else {
+            return;
+        };
+        let html = ata_document(&input, &books, &texts, self.today());
+        let path = std::env::temp_dir().join(format!("ata-assembleia-{year}.html"));
+        let actor = self.actor();
+        let opened = std::fs::write(&path, html)
+            .map_err(|error| error.to_string())
+            .and_then(|()| self.opener.open_file(&path));
+        match opened {
+            Ok(()) => {
+                self.trail.succeeded(
+                    "finance.ata.print",
+                    &actor,
+                    &format!("opened the {year} assembly minutes to print"),
+                    None,
+                );
+                self.notice(
+                    ui,
+                    "success",
+                    "Ata aberta no navegador: imprima e escolha «Guardar como PDF».",
+                );
+            }
+            Err(reason) => {
+                self.trail.failed(
+                    "finance.ata.print",
+                    &actor,
+                    &format!("open the {year} assembly minutes to print"),
+                    AuditFailure {
+                        kind: "open_failed".to_owned(),
+                        reason,
+                        status: None,
+                    },
+                    None,
+                );
+                self.notice(ui, "error", "Não foi possível abrir a ata no navegador.");
+            }
+        }
+    }
+
     pub fn copy_report(&mut self, ui: &AppWindow) {
         let Some(report) = self.build_report() else {
             return;
@@ -1257,4 +1713,14 @@ pub fn attach(ui: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(on_open_report, |c, ui| c.open_report(&ui));
     on!(on_copy_report, |c, ui| c.copy_report(&ui));
     on!(on_export_report, |c, ui| c.export_report(&ui));
+    on!(on_open_ata, |c, ui| c.open_ata(&ui));
+    on!(on_stash_ata, |c, ui, draft, revision| c
+        .stash_ata(&ui, &draft, revision));
+    on!(on_save_ata, |c, ui, draft| c.save_ata(&ui, &draft));
+    on!(on_export_ata, |c, ui, draft| c.export_ata(&ui, &draft));
+    on!(on_print_ata, |c, ui, draft| c.print_ata(&ui, &draft));
+    {
+        let controller = controller.clone();
+        backend.on_ata_text(move |index, draft| controller.borrow().ata_text(index, &draft).into());
+    }
 }

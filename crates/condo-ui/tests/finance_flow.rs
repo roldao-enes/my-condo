@@ -168,7 +168,7 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(linked, 2);
 
     // --- Register a charge: bad input is explained inside the dialog.
-    h.click("Registar quota");
+    h.backend().invoke_open_charge();
     assert_eq!(h.dialog(), "charge");
     h.backend().invoke_create_charge(
         0,
@@ -288,7 +288,7 @@ fn importing_classifying_charging_and_matching_payments() {
     assert_eq!(h.backend().get_fin_tags().row_count(), 1);
 
     // --- The report: shown, then copied (tables and plain text).
-    h.click("Resumo financeiro");
+    h.backend().invoke_open_report();
     assert_eq!(h.dialog(), "report");
     assert!(h.backend().get_report_sections().row_count() > 0);
     h.snapshot("40-report-dialog");
@@ -306,17 +306,17 @@ fn importing_classifying_charging_and_matching_payments() {
     // --- The annual report: saved as a standalone HTML page for the current year.
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("relatorio.html");
-    h.click("Relatório anual");
+    h.backend().invoke_export_report();
     assert!(!target.exists(), "cancelling the dialog writes nothing");
     *script.report.borrow_mut() = Some(target.clone());
-    h.click("Relatório anual");
+    h.backend().invoke_export_report();
     assert!(h.notice().starts_with("Relatório de "), "{}", h.notice());
     let html = std::fs::read_to_string(&target).unwrap();
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("Relatório financeiro do condomínio - "));
     assert!(html.contains("<table"));
     *script.report.borrow_mut() = Some(dir.path().join("missing").join("x.html"));
-    h.click("Relatório anual");
+    h.backend().invoke_export_report();
     assert!(h
         .notice()
         .starts_with("Não foi possível guardar o relatório"));

@@ -1,0 +1,348 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Backend, AtaDraft } from "state.slint";
+import { ScrollView, AppButton, TextField, TextArea, SelectField, Card, PageHeading, SelectableText } from "components.slint";
+
+component SectionTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    spacing: 4px;
+    SelectableText {
+        text: root.title;
+        font-size: 18px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+
+    SelectableText {
+        text: root.text;
+        font-size: 14px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+}
+
+// One paragraph of the ata: it can be rewritten, or put back as the books would write it.
+component TextBlock inherits VerticalLayout {
+    in property <string> label;
+    in property <length> area-height: 110px;
+    in-out property <string> text <=> area.text;
+    callback reset();
+    spacing: 6px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+
+        AppButton {
+            text: "Repor " + root.label;
+            clicked => {
+                root.reset();
+            }
+        }
+    }
+
+    // The title above already names it, so the box draws no label of its own.
+    area := TextArea {
+        area-height: root.area-height;
+    }
+}
+
+export component AtaPage inherits VerticalLayout {
+    spacing: 16px;
+
+    // What the fields hold now, as the controller takes it.
+    function draft() -> AtaDraft {
+        return {
+            condominium: condominium.text,
+            address: address.text,
+            nipc: nipc.text,
+            administrator: administrator.text,
+            administrator-nif: administrator-nif.text,
+            cosigner: cosigner.text,
+            cosigner-nif: cosigner-nif.text,
+            meeting-date: meeting-date.text,
+            meeting-time: meeting-time.text,
+            location: location.text,
+            convocation: convocation.current-index,
+            quorum: quorum.text,
+            attendance: attendance.text,
+            text-opening: t-opening.text,
+            text-presidency: t-presidency.text,
+            text-quorum: t-quorum.text,
+            text-accounts: t-accounts.text,
+            text-administration: t-administration.text,
+            text-budget: t-budget.text,
+            text-other: t-other.text,
+        };
+    }
+    // Fills the fields from the draft the controller prepared.
+    function load() {
+        condominium.text = Backend.ata-draft.condominium;
+        address.text = Backend.ata-draft.address;
+        nipc.text = Backend.ata-draft.nipc;
+        administrator.text = Backend.ata-draft.administrator;
+        administrator-nif.text = Backend.ata-draft.administrator-nif;
+        cosigner.text = Backend.ata-draft.cosigner;
+        cosigner-nif.text = Backend.ata-draft.cosigner-nif;
+        meeting-date.text = Backend.ata-draft.meeting-date;
+        meeting-time.text = Backend.ata-draft.meeting-time;
+        location.text = Backend.ata-draft.location;
+        convocation.current-index = Backend.ata-draft.convocation;
+        quorum.text = Backend.ata-draft.quorum;
+        attendance.text = Backend.ata-draft.attendance;
+        t-opening.text = Backend.ata-draft.text-opening;
+        t-presidency.text = Backend.ata-draft.text-presidency;
+        t-quorum.text = Backend.ata-draft.text-quorum;
+        t-accounts.text = Backend.ata-draft.text-accounts;
+        t-administration.text = Backend.ata-draft.text-administration;
+        t-budget.text = Backend.ata-draft.text-budget;
+        t-other.text = Backend.ata-draft.text-other;
+        root.loaded = Backend.ata-revision;
+    }
+    property <int> revision: Backend.ata-revision;
+    // The revision the fields were last filled from.
+    property <int> loaded: -1;
+    property <string> shown: Backend.page;
+    init => {
+        root.load();
+    }
+    changed revision => {
+        root.load();
+    }
+    // Whatever is typed is kept as it goes, and when the page is left, so that closing the app
+    // or signing out loses nothing.
+    changed shown => {
+        if (root.shown != "ata") {
+            Backend.stash-ata(root.draft(), root.loaded);
+        }
+    }
+    Timer {
+        interval: 1s;
+        running: root.shown == "ata";
+        triggered => {
+            Backend.stash-ata(root.draft(), root.loaded);
+        }
+    }
+
+    PageHeading {
+        eyebrow: "FINANÇAS";
+        title: "Ata de " + Backend.year-text;
+        subtitle: "Aprova as contas de " + Backend.year-text + " e o orçamento do ano seguinte.";
+        AppButton {
+            text: "Voltar";
+            clicked => {
+                Backend.navigate("finances");
+            }
+        }
+
+        AppButton {
+            text: "Guardar rascunho";
+            clicked => {
+                Backend.save-ata(root.draft());
+            }
+        }
+
+        AppButton {
+            text: "Imprimir / PDF";
+            icon: Icons.file-text;
+            clicked => {
+                Backend.print-ata(root.draft());
+            }
+        }
+
+        AppButton {
+            kind: "primary";
+            text: "Exportar HTML";
+            icon: Icons.file-up;
+            clicked => {
+                Backend.export-ata(root.draft());
+            }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            spacing: 24px;
+            padding-right: 8px;
+            padding-bottom: 32px;
+
+            Card {
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 16px;
+                    SectionTitle {
+                        title: "Reunião";
+                        text: "O que fica em branco aparece na ata entre [parênteses retos] para preencher.";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        meeting-date := TextField {
+                            horizontal-stretch: 1;
+                            label: "Data da assembleia";
+                            placeholder: "dd/mm/aaaa";
+                        }
+
+                        meeting-time := TextField {
+                            horizontal-stretch: 1;
+                            label: "Hora";
+                            placeholder: "11:00";
+                        }
+
+                        convocation := SelectField {
+                            horizontal-stretch: 1;
+                            label: "Convocatória";
+                            placeholder-first: false;
+                            model: ["Primeira", "Segunda"];
+                        }
+
+                        quorum := TextField {
+                            horizontal-stretch: 1;
+                            label: "Capital representado";
+                            placeholder: "80%";
+                        }
+                    }
+
+                    location := TextField {
+                        label: "Local ou meio";
+                        placeholder: "por videoconferência";
+                    }
+
+                    attendance := TextArea {
+                        label: "Presenças e representações (uma fração por linha: «A - Nome»)";
+                        area-height: 140px;
+                    }
+                }
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 16px;
+                    SectionTitle {
+                        title: "Dados do condomínio";
+                        text: "Guardados para as próximas atas.";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        condominium := TextField {
+                            horizontal-stretch: 1;
+                            label: "Nome do edifício";
+                            placeholder: "Edifício da Rua ...";
+                        }
+
+                        address := TextField {
+                            horizontal-stretch: 1;
+                            label: "Morada";
+                        }
+
+                        nipc := TextField {
+                            horizontal-stretch: 1;
+                            label: "NIPC";
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        administrator := TextField {
+                            horizontal-stretch: 2;
+                            label: "Administrador";
+                        }
+
+                        administrator-nif := TextField {
+                            horizontal-stretch: 1;
+                            label: "NIF do administrador";
+                        }
+
+                        cosigner := TextField {
+                            horizontal-stretch: 2;
+                            label: "Segundo signatário das contas";
+                        }
+
+                        cosigner-nif := TextField {
+                            horizontal-stretch: 1;
+                            label: "NIF do segundo signatário";
+                        }
+                    }
+                }
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 18px;
+                    SectionTitle {
+                        title: "Texto da ata";
+                        text: "Preenchido com os dados da aplicação. Pode reescrever cada parágrafo: o que reescrever fica guardado no rascunho e deixa de seguir os dados até o repor.";
+                    }
+
+                    t-opening := TextBlock {
+                        label: "Abertura";
+                        area-height: 100px;
+                        reset => {
+                            self.text = Backend.ata-text(0, root.draft());
+                        }
+                    }
+
+                    t-presidency := TextBlock {
+                        label: "Presidência da mesa";
+                        area-height: 70px;
+                        reset => {
+                            self.text = Backend.ata-text(1, root.draft());
+                        }
+                    }
+
+                    t-quorum := TextBlock {
+                        label: "Quórum e procurações";
+                        area-height: 100px;
+                        reset => {
+                            self.text = Backend.ata-text(2, root.draft());
+                        }
+                    }
+
+                    t-accounts := TextBlock {
+                        label: "Ponto 1 - Contas";
+                        area-height: 150px;
+                        reset => {
+                            self.text = Backend.ata-text(3, root.draft());
+                        }
+                    }
+
+                    t-administration := TextBlock {
+                        label: "Ponto 2 - Administração";
+                        area-height: 150px;
+                        reset => {
+                            self.text = Backend.ata-text(4, root.draft());
+                        }
+                    }
+
+                    t-budget := TextBlock {
+                        label: "Ponto 3 - Orçamento";
+                        area-height: 150px;
+                        reset => {
+                            self.text = Backend.ata-text(5, root.draft());
+                        }
+                    }
+
+                    t-other := TextBlock {
+                        label: "Ponto 4 - Outros assuntos";
+                        area-height: 150px;
+                        reset => {
+                            self.text = Backend.ata-text(6, root.draft());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

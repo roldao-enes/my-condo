@@ -69,6 +69,12 @@ pub struct Controller {
     split: Option<finance::SplitDraft>,
     /// Provider ids behind the rows of the budget line dialog (row 0 is "no provider").
     budget_providers: Vec<Option<i64>>,
+    /// What the ata paragraphs said (as the books write them) when the Ata page was last loaded.
+    ata_baseline: Vec<String>,
+    /// The year whose draft the Ata page's form holds (its unsaved edits included), if any.
+    ata_year: Option<i32>,
+    /// What the page held when it was last quietly kept, to skip keeping the same thing twice.
+    ata_stashed: Option<String>,
     /// The providers behind the picker rows of the expense and tag dialogs (row 0 is none).
     link_providers: Vec<Option<i64>>,
     /// Expenses offered for linking to the same provider as one just linked: (ids, provider).
@@ -210,6 +216,9 @@ impl Controller {
             accounts: vec![],
             split: None,
             budget_providers: vec![],
+            ata_baseline: vec![],
+            ata_year: None,
+            ata_stashed: None,
             link_providers: vec![None],
             pending_similar: None,
             month_keys: vec![],
@@ -533,6 +542,9 @@ impl Controller {
             people: vec![],
             relationships: vec![],
         };
+        self.ata_year = None;
+        self.ata_stashed = None;
+        backend.set_ata_draft(Default::default());
         self.reset_forms(ui);
     }
 
@@ -554,7 +566,7 @@ impl Controller {
     fn show_page(&mut self, ui: &AppWindow, page: &str) {
         let backend = ui.global::<Backend>();
         let page = match page {
-            "units" | "people" | "finances" | "providers" | "notes" | "announcements"
+            "units" | "people" | "finances" | "ata" | "providers" | "notes" | "announcements"
             | "announcement" | "settings" => page,
             _ => "overview",
         };
@@ -698,6 +710,12 @@ impl Controller {
                 String::new(),
                 (String::new(), String::new()),
             ),
+            "ata" => (
+                "Ata",
+                "Ata da assembleia",
+                String::new(),
+                (String::new(), String::new()),
+            ),
             "finances" => (
                 "Finanças",
                 "Finanças",
@@ -735,8 +753,13 @@ impl Controller {
         backend.set_empty_title(empty.0.into());
         backend.set_empty_text(empty.1.into());
 
-        if page == "finances" {
+        if page == "finances" || page == "ata" {
             self.refresh_finances(ui);
+        }
+        // The Ata page keeps its form (unsaved edits too) while it is away; the draft is read
+        // again only when there is none yet or another year is shown.
+        if page == "ata" && self.ata_year != Some(self.year()) {
+            self.load_ata(ui);
         }
         // Also read for the overview's widget, so every page refresh keeps it current.
         self.refresh_notes(ui);
