@@ -134,27 +134,10 @@ export component FinancesPage inherits VerticalLayout {
         title: "Finanças";
         subtitle: Backend.fin-subtitle;
         AppButton {
-            text: "Resumo financeiro";
+            text: "Ata";
             icon: Icons.file-text;
             clicked => {
-                Backend.open-report();
-            }
-        }
-
-        AppButton {
-            text: "Relatório anual";
-            icon: Icons.file-up;
-            clicked => {
-                Backend.export-report();
-            }
-        }
-
-        AppButton {
-            text: "Registar quota";
-            icon: Icons.plus;
-            enabled: Backend.fin-can-charge;
-            clicked => {
-                Backend.open-charge();
+                Backend.open-ata();
             }
         }
 

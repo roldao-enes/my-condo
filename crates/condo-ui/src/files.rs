@@ -26,6 +26,10 @@ pub trait Clipboard {
 /// Showing a web page in the person's browser.
 pub trait UrlOpener {
     fn open(&self, url: &str) -> Result<(), String>;
+    /// Opens a file the app wrote with whatever the system uses for it (a page, the browser).
+    fn open_file(&self, _path: &std::path::Path) -> Result<(), String> {
+        Err("não é possível abrir ficheiros".to_owned())
+    }
 }
 
 /// The system's default browser. Only `https://` addresses are ever handed to it.
@@ -37,6 +41,10 @@ impl UrlOpener for NativeOpener {
             return Err("só são abertas ligações https".to_owned());
         }
         open::that_detached(url).map_err(|error| error.to_string())
+    }
+
+    fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        open::that_detached(path).map_err(|error| error.to_string())
     }
 }
 

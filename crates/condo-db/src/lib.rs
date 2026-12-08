@@ -5,6 +5,7 @@
 //! app's `SELECT ... FOR UPDATE`) and writes its `audit_events` row in that same transaction.
 
 pub mod announcements;
+pub mod ata_settings;
 pub mod audit_events;
 pub mod auth;
 pub mod budget;

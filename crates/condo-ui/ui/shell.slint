@@ -191,6 +191,19 @@ export component Shell inherits Rectangle {
                     hover-changed(h, y, t) => {
                         root.tip(h, y, t);
                     }
+                    icon: Icons.file-text;
+                    text: "Ata";
+                    active: Backend.page == "ata";
+                    clicked => {
+                        Backend.navigate("ata");
+                    }
+                }
+
+                NavItem {
+                    collapsed: root.collapsed;
+                    hover-changed(h, y, t) => {
+                        root.tip(h, y, t);
+                    }
                     icon: Icons.briefcase;
                     text: "Fornecedores";
                     active: Backend.page == "providers";

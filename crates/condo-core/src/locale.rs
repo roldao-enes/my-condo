@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::Europe::Lisbon;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -43,6 +43,30 @@ pub fn amount_input(cents: i64) -> String {
 /// `dd/MM/yyyy`.
 pub fn date(value: NaiveDate) -> String {
     value.format("%d/%m/%Y").to_string()
+}
+
+/// The date in words, as an ata writes it: `8 de março de 2025`.
+pub fn date_long(value: NaiveDate) -> String {
+    const MONTHS: [&str; 12] = [
+        "janeiro",
+        "fevereiro",
+        "março",
+        "abril",
+        "maio",
+        "junho",
+        "julho",
+        "agosto",
+        "setembro",
+        "outubro",
+        "novembro",
+        "dezembro",
+    ];
+    format!(
+        "{} de {} de {}",
+        value.day(),
+        MONTHS[value.month0() as usize],
+        value.year()
+    )
 }
 
 /// Reads a date as people type it: `dd/mm/aaaa` (also `d/m/aaaa`, `-` or `.` as separators) or

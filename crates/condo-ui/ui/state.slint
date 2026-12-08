@@ -110,6 +110,31 @@ export struct BudgetRow {
     share: float,
 }
 
+export struct AtaDraft {
+    condominium: string,
+    address: string,
+    nipc: string,
+    administrator: string,
+    administrator-nif: string,
+    cosigner: string,
+    cosigner-nif: string,
+    meeting-date: string,
+    meeting-time: string,
+    location: string,
+    // 0 first convocation, 1 second
+    convocation: int,
+    quorum: string,
+    attendance: string,
+    // The paragraphs of the ata, as generated or as rewritten.
+    text-opening: string,
+    text-presidency: string,
+    text-quorum: string,
+    text-accounts: string,
+    text-administration: string,
+    text-budget: string,
+    text-other: string,
+}
+
 export struct BudgetDraft {
     // -1 while adding
     id: int,
@@ -390,6 +415,18 @@ export global Backend {
     callback open-budget-emit();
     // quota name, first due date, instalments picker index
     callback emit-budget(string, string, int);
+    // What the minutes form starts with (identity kept for good, meeting kept per year).
+    in property <AtaDraft> ata-draft;
+    // Bumped whenever the draft is replaced, so the page reloads its fields.
+    in property <int> ata-revision;
+    callback open-ata();
+    // Quietly keeps what is typed: the draft, and the revision the page last filled itself from.
+    callback stash-ata(AtaDraft, int);
+    callback save-ata(AtaDraft);
+    callback export-ata(AtaDraft);
+    callback print-ata(AtaDraft);
+    // One paragraph (by index) as the books and the typed form would write it.
+    pure callback ata-text(int, AtaDraft) -> string;
     callback fin-set-view(int);
     callback fin-set-month(int);
     callback fin-set-category(int);

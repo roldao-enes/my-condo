@@ -9,6 +9,7 @@ import { Shell } from "shell.slint";
 import { FadeIn } from "components.slint";
 import { SettingsPage, RestoreDialog, ImportDialog } from "settings.slint";
 import { AnnouncementsPage, AnnouncementPage, NewAnnouncementDialog, QueueConfirmDialog } from "announcements.slint";
+import { AtaPage } from "ata.slint";
 import { FinancesPage, ChargeDialog, OpeningDialog, ClassifyDialog, IdentifyDialog, SplitDialog, TagRemoveDialog, LinkSimilarDialog, ReportDialog, BudgetLineDialog, BudgetFundDialog, BudgetEmitDialog } from "finances.slint";
 import { ProvidersPage, ProviderDialog, ProviderTagDialog, ProviderRemoveDialog } from "providers.slint";
 import { NotesPage, NoteDialog, NoteRemoveDialog } from "notes.slint";
@@ -67,6 +68,17 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 FinancesPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            // Always present, only hidden while another page is shown, so the form keeps
+            // whatever has been typed into it.
+            FadeIn {
+                visible: Backend.page == "ata";
+                width: parent.width;
+                height: parent.height;
+                AtaPage {
                     width: parent.width;
                     height: parent.height;
                 }

@@ -167,7 +167,7 @@ fn an_owner_shows_how_much_of_their_quotas_is_paid() {
 
     // Quotas for Maria only; nothing is paid yet, and it is not overdue until its due date.
     h.click("Finanças");
-    h.click("Registar quota");
+    h.backend().invoke_open_charge();
     h.backend().invoke_create_charge(
         1,
         "Quota anual".into(),
